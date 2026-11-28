@@ -18,13 +18,13 @@ def chunk(cid, doc, title, text, khoa_tu=None, khoa_den=None, score=0.0328):
         "page_start": 1, "page_end": 2, "source_url": f"http://x/{doc}"}}
 
 
-def make_result(query, chunks, ctx=None, rrf=0.0328, rerank_logit=None, mode="hybrid"):
+def make_result(query, chunks, ctx=None, rrf=0.0328, rerank_logit=None, mode="hybrid", dense=0.70, bm25=12.0):
     items = [{"id": c["chunk_id"], "parent": False, "children": [c["chunk_id"]], "text": c["payload"]["embed_text"], "tokens": 20,
               "truncated": False, "citation": {"breadcrumb": c["payload"]["title"], "doc_id": c["payload"]["doc_id"], "page_start": 1,
                                                "page_end": 2, "source_url": c["payload"]["source_url"]}} for c in chunks]
     return RetrievalResult(query=query, config="c2", mode=mode, parsed_query=parse_query(query, ctx), filters={}, candidates={"rrf": [{"score": rrf}]},
                            final=chunks, context={"items": items, "tokens": 20 * len(items), "budget": 1500, "sources": []},
-                           max_rerank_logit=rerank_logit, max_rerank_score=None, timings={"dense": 0.01})
+                           max_rerank_logit=rerank_logit, max_rerank_score=None, max_dense_cosine=dense, max_bm25=bm25, timings={"dense": 0.01})
 
 
 class FakeRetriever:
@@ -48,7 +48,7 @@ class FakeLLM:
 
 def cfg(**over):
     c = {"model": "m", "temperature": 0, "max_output_tokens": 600, "price_per_1m_tokens": {"input": None, "output": None},
-         "prompt_version": "v1", "retrieval": {"config": "c2", "mode": "hybrid"}, "refusal": {"min_hybrid_score": None, "min_rerank_logit": None},
+         "prompt_version": "v1", "retrieval": {"config": "c2", "mode": "hybrid"}, "refusal": {"min_dense_cosine": None, "min_rerank_logit": None},
          "multi_version": "ask_clarify", "max_regenerations": 1,
          "personal_info": {"enabled": True, "message": "KHÔNG TRA CỨU CÁ NHÂN"},
          "contacts": [{"keywords": ["học phí"], "department": "Phòng Tài chính - Kế toán"}], "default_contact": "Phòng Đào tạo"}
@@ -99,15 +99,19 @@ def test_pipeline_blocks_personal_without_retrieval_or_llm():
 
 
 # ------------------------------------------------------------------------------------------------ từ chối dưới ngưỡng
-def test_refuse_below_hybrid_threshold_with_contact():
-    p = pipe(refusal={"min_hybrid_score": 0.05, "min_rerank_logit": None})
+def test_refuse_below_dense_cosine_threshold_with_contact():
+    p = pipe(refusal={"min_dense_cosine": 0.80, "min_rerank_logit": None}, retr_kw={"dense": 0.55})
     r = p.answer("Học phí học lại là bao nhiêu?")
     assert r.behavior == "refuse" and r.reason == "low_score" and "Phòng Tài chính - Kế toán" in r.answer
-    assert p.llm.calls == []
+    assert p.llm.calls == [] and r.checks["relevance_gate"]["max_dense_cosine"] == 0.55
+    ok = pipe(refusal={"min_dense_cosine": 0.50, "min_rerank_logit": None}, retr_kw={"dense": 0.55}).answer("Học phí học lại là bao nhiêu?")
+    assert ok.behavior == "answer"  # đạt ngưỡng thì qua cổng
+    # điểm RRF thấp KHÔNG làm từ chối (cổng không dùng RRF)
+    assert pipe(refusal={"min_dense_cosine": 0.50, "min_rerank_logit": None}, retr_kw={"dense": 0.55, "rrf": 0.0001}).answer("Học phí?").behavior == "answer"
 
 
 def test_refuse_below_rerank_logit_and_threshold_null_means_off():
-    p = pipe(retr_kw={"rerank_logit": -3.0, "mode": "hybrid_rerank"}, refusal={"min_hybrid_score": None, "min_rerank_logit": 0.0})
+    p = pipe(retr_kw={"rerank_logit": -3.0, "mode": "hybrid_rerank"}, refusal={"min_dense_cosine": None, "min_rerank_logit": 0.0})
     assert p.answer("Câu hỏi bất kỳ?").reason == "low_score"
     p2 = pipe(retr_kw={"rerank_logit": -3.0, "mode": "hybrid_rerank"})  # ngưỡng null: không từ chối theo điểm
     assert p2.answer("Học phí học lại là bao nhiêu?").behavior == "answer"
@@ -125,15 +129,19 @@ VERS = [chunk("a::1", "d1", "QUYẾT ĐỊNH Ban hành Quy chế đào tạo", "
         chunk("c::1", "d3", "QUYẾT ĐỊNH Ban hành Quy chế đào tạo", "Điều 10. Tối đa 22 tín chỉ.", 39, 99)]
 
 
-def test_detect_versions():
+def test_detect_versions_same_document_top3_only():
     v = G.detect_versions([c["payload"] for c in VERS])
     assert [(x["khoa_tu"], x["khoa_den"]) for x in v] == [(None, 37), (38, 38), (39, 99)]
     assert G.detect_versions([c["payload"] for c in ONE]) == []
     same = [chunk("x::1", "d1", "T", "a", 38, 38), chunk("y::1", "d1", "T", "b", 38, 38)]  # cùng văn bản, cùng khóa
     assert G.detect_versions([c["payload"] for c in same]) == []
-    # tiêu đề khác nhau chỉ ở số khóa vẫn là các phiên bản
+    # văn bản KHÁC NHAU chỉ khác khóa (tiêu đề khác ở số khóa): không phải phiên bản của một văn bản
     ver = [chunk("x::1", "d1", "Mức thu học phí Khoá 38", "a", 38, 38), chunk("y::1", "d2", "Mức thu học phí Khoá 39", "b", 39, 39)]
-    assert len(G.detect_versions([c["payload"] for c in ver])) == 2
+    assert G.detect_versions([c["payload"] for c in ver]) == []
+    # chỉ xét top-3: chunk thứ 2 cùng văn bản khác khóa nằm ở hạng 4 thì không tính
+    far = [chunk("a::1", "d1", "QĐ A", "1", None, 37), chunk("b::1", "d9", "QĐ B", "2"), chunk("c::1", "d8", "QĐ C", "3"),
+           chunk("d::1", "d2", "QĐ A", "4", 38, 38)]
+    assert G.detect_versions([c["payload"] for c in far]) == [] and len(G.detect_versions([c["payload"] for c in far], top=4)) == 2
 
 
 def test_multi_version_without_khoa_asks_back_default():
@@ -267,3 +275,78 @@ def test_answer_result_to_dict_has_no_full_text():
     assert set(d) >= {"answer", "behavior", "citations", "checks", "retrieval", "usage", "timings", "prompt_version", "prompt_sha256"}
     flat = str(d)
     assert "embed_text" not in flat and list(d["citations"]) == ["1"] and len(d["citations"]["1"]["excerpt"]) <= 401
+
+
+# ------------------------------------------------------------------------------------------------ thứ tự xử lý (a) cá nhân -> (b) cổng -> (c) đa phiên bản -> (d) sinh
+def test_gate_runs_before_version_detection():
+    p = pipe(chunks=VERS, refusal={"min_dense_cosine": 0.8, "min_rerank_logit": None}, retr_kw={"dense": 0.4})
+    r = p.answer("Câu hỏi không liên quan, không có khóa?")
+    assert r.behavior == "refuse" and r.reason == "low_score" and r.followup is None and p.llm.calls == []  # KHÔNG hỏi lại khóa
+
+
+def test_personal_runs_before_gate_and_retrieval():
+    p = pipe(chunks=VERS, refusal={"min_dense_cosine": 0.99, "min_rerank_logit": None})
+    r = p.answer("Học phí của sinh viên Nguyễn Văn An là bao nhiêu?")
+    assert r.reason == "personal_info" and p.retriever.calls == []
+
+
+HP = [chunk("a::1", "hp38", "QUYẾT ĐỊNH Mức thu học phí Khoá 38", "Học phí là 650.000 đồng mỗi tín chỉ.", 38, 38, score=0.033),
+      chunk("b::1", "hp39", "QUYẾT ĐỊNH Mức thu học phí Khoá 39", "Học phí là 700.000 đồng mỗi tín chỉ.", 39, 39, score=0.032),
+      chunk("c::1", "hp38", "QUYẾT ĐỊNH Mức thu học phí Khoá 38", "Học phí học lại tính theo tín chỉ.", 38, 38, score=0.031)]
+
+
+def test_different_documents_differing_only_by_khoa_do_not_ask_back():
+    ans = "Học phí là 650.000 đồng mỗi tín chỉ, áp dụng cho khóa 38 [1]." + chr(10) + "Nguồn:" + chr(10) + "[1] QUYẾT ĐỊNH Mức thu học phí Khoá 38"
+    p = pipe(chunks=HP, llm=FakeLLM(ans))
+    r = p.answer("Học phí là bao nhiêu?")  # không có khóa
+    assert r.behavior == "answer" and r.followup is None and len(p.llm.calls) == 1
+    user = p.llm.calls[0][1]["content"]
+    assert "Phạm vi áp dụng: khóa 38" in user and "khóa 39" not in user.split("CÁC ĐOẠN VĂN BẢN:")[1].split("LƯU Ý")[0]  # chỉ giữ văn bản điểm cao nhất
+    assert "văn bản có điểm liên quan cao nhất" in user and "nêu rõ văn bản đó áp dụng cho khóa nào" in user
+    assert set(c["doc_id"] for c in r.citations.values()) == {"hp38"} and sorted(r.citations) == [1, 2]
+    assert r.checks["versions"]["detected"] is False and r.checks["versions"]["restricted_to_top_doc"] == "hp38"
+
+
+def test_known_khoa_does_not_restrict_documents():
+    p = pipe(chunks=HP, llm=FakeLLM("Học phí là 650.000 đồng [1]." + chr(10) + "Nguồn: [1] x"))
+    p.answer("Học phí khóa 38 là bao nhiêu?")
+    user = p.llm.calls[0][1]["content"]
+    assert "khóa 39" in user and "LƯU Ý" not in user
+
+
+def test_ask_back_only_when_same_title_in_top3_different_khoa():
+    p = pipe(chunks=VERS)
+    r = p.answer("Điều kiện tốt nghiệp là gì?")
+    assert r.behavior == "ask_clarify" and p.llm.calls == [] and r.checks["versions"]["detected"] is True
+
+
+def test_estimate_follows_same_decisions():
+    rows = pipe(chunks=HP).estimate(["Học phí là bao nhiêu?"])
+    assert rows[0]["decision"] == "generate" and rows[0]["top_doc"] is True and rows[0]["calls"] == 1
+    assert pipe(chunks=VERS).estimate(["x?"])[0]["decision"] == "ask_clarify"
+    assert pipe(refusal={"min_dense_cosine": 0.9, "min_rerank_logit": None}, retr_kw={"dense": 0.3}).estimate(["x?"])[0]["decision"] == "refuse_low_score"
+
+
+# ------------------------------------------------------------------------------------------------ RetrievalResult: max_dense_cosine / max_bm25 (Qdrant in-memory)
+def test_retrieval_result_records_max_dense_cosine_and_bm25(tmp_path):
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from test_retrieval import chunk as rchunk, make_retriever
+    cs = [rchunk("a::1", "học phí học lại khóa 38 là 650.000 đồng", doc="hp38"), rchunk("b::1", "thông báo nghỉ học tạm thời", doc="nghi")]
+    rt = make_retriever(cs, tmp_path)
+    q = "học phí học lại khóa 38"
+    h = rt.retrieve(q, "c2", "hybrid")
+    assert h.max_dense_cosine is not None and -1.0 <= h.max_dense_cosine <= 1.0 and h.max_bm25 is not None and h.max_bm25 > 0
+    d = rt.retrieve(q, "c2", "dense")
+    assert d.max_dense_cosine is not None and d.max_bm25 is None
+    b = rt.retrieve(q, "c2", "bm25")
+    assert b.max_bm25 is not None and b.max_dense_cosine is None
+    assert d.max_dense_cosine == pytest.approx(h.max_dense_cosine) and b.max_bm25 == pytest.approx(h.max_bm25)
+    assert h.max_rerank_logit is None  # mode không rerank
+    # cosine = 1.0 khi truy vấn trùng vector tài liệu (embedder giả one-hot theo văn bản)
+    exact = rt.retrieve(cs[0]["embed_text"], "c2", "dense")
+    assert exact.max_dense_cosine == pytest.approx(1.0, abs=1e-4)
+    from rag.pipeline import summarize_retrieval
+    s = summarize_retrieval(h)
+    assert s["max_dense_cosine"] == h.max_dense_cosine and s["max_bm25"] == h.max_bm25 and "hybrid_score" not in s

@@ -49,27 +49,31 @@ def is_personal_query(text: str) -> tuple[bool, str]:
 
 # ------------------------------------------------------------------------------------------------ đa phiên bản theo khóa
 def _norm_title(t: str | None) -> str:
+    """Tiêu đề chuẩn hóa (chữ thường, bỏ dấu câu, GIỮ chữ số): hai văn bản chỉ khác số khóa trong tiêu đề (vd "Khoá 38" / "Khoá 39")
+    là HAI văn bản khác nhau; các phiên bản của cùng một văn bản gốc (vd Quy chế đào tạo 2024/2025/2026) có tiêu đề trùng."""
     t = unicodedata.normalize("NFC", t or "").lower()
-    t = re.sub(r"\d+", " ", t)
     t = re.sub(r"[^\w\s]|_", " ", t)
     return re.sub(r"\s+", " ", t).strip()
 
 
-def detect_versions(chunks: list[dict]) -> list[dict]:
-    """chunks: payload các chunk đầu (có doc_id, title, khoa_tu, khoa_den, status). Có nhiều phiên bản của CÙNG một văn bản khi
-    >= 2 (khoa_tu, khoa_den) khác nhau thuộc cùng tiêu đề (đã bỏ số) nhưng khác doc_id. Trả [{khoa_tu, khoa_den, doc_ids, title}] hoặc []."""
+def detect_versions(chunks: list[dict], top: int = 3) -> list[dict]:
+    """chunks: payload các chunk theo thứ hạng (có doc_id, title, khoa_tu, khoa_den). Chỉ xét `top` chunk đầu. Có nhiều phiên bản khi
+    >= 2 chunk trong top thuộc CÙNG một văn bản gốc (cùng tiêu đề chuẩn hóa) nhưng khác phạm vi khóa (khoa_tu, khoa_den) và khác doc_id.
+    Trả [{khoa_tu, khoa_den, doc_ids, title}] (sắp theo khóa) hoặc []."""
     groups: dict[str, dict[tuple, set]] = {}
+    count: dict[str, int] = {}
     titles: dict[str, str] = {}
-    for c in chunks:
+    for c in chunks[:top]:
         k = _norm_title(c.get("title"))
         if not k:
             continue
         groups.setdefault(k, {}).setdefault((c.get("khoa_tu"), c.get("khoa_den")), set()).add(c["doc_id"])
+        count[k] = count.get(k, 0) + 1
         titles.setdefault(k, c.get("title"))
     best: list[dict] = []
     for k, vers in groups.items():
         docs = set().union(*vers.values())
-        if len(vers) >= 2 and len(docs) >= 2:
+        if count[k] >= 2 and len(vers) >= 2 and len(docs) >= 2:
             cand = [{"khoa_tu": a, "khoa_den": b, "doc_ids": sorted(d), "title": titles[k]} for (a, b), d in vers.items()]
             if len(cand) > len(best):
                 best = cand

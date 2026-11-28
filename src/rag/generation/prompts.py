@@ -24,7 +24,11 @@ Hãy trả lời câu hỏi theo đúng quy tắc."""
 MULTI_VERSION_EXTRA = ("LƯU Ý: các đoạn trên thuộc NHIỀU PHIÊN BẢN của cùng một văn bản, áp dụng cho các khóa khác nhau và câu hỏi không nêu khóa. "
                        "Hãy trả lời TÁCH THEO TỪNG PHIÊN BẢN, ghi rõ mỗi phần áp dụng cho khóa nào; không gộp hoặc đoán phiên bản.")
 
-PROMPTS = {"v1": {"system": SYSTEM_V1, "user": USER_V1, "multi_version_extra": MULTI_VERSION_EXTRA}}
+# Câu hỏi không nêu khóa, các văn bản liên quan khác nhau về khóa: chỉ giữ văn bản điểm cao nhất và nói rõ phạm vi khóa của nó
+TOP_DOC_EXTRA = ("LƯU Ý: câu hỏi không nêu khóa. Các đoạn trên thuộc văn bản có điểm liên quan cao nhất; "
+                 "hãy nêu rõ văn bản đó áp dụng cho khóa nào (xem \"Phạm vi áp dụng\") và nhắc người hỏi kiểm tra lại nếu họ thuộc khóa khác.")
+
+PROMPTS = {"v1": {"system": SYSTEM_V1, "user": USER_V1, "multi_version_extra": MULTI_VERSION_EXTRA, "top_doc_extra": TOP_DOC_EXTRA}}
 
 # Thông báo cố định (không qua LLM)
 MSG_LOW_SCORE = "Mình không tìm thấy thông tin này trong các văn bản của Trường. Bạn có thể liên hệ {contact} để được hỗ trợ."
@@ -44,7 +48,7 @@ def get_prompt(version: str) -> dict:
 
 def prompt_sha256(version: str) -> str:
     p = get_prompt(version)
-    return hashlib.sha256("\n\x00\n".join([p["system"], p["user"], p["multi_version_extra"]]).encode("utf-8")).hexdigest()
+    return hashlib.sha256("\n\x00\n".join([p["system"], p["user"], p["multi_version_extra"], p["top_doc_extra"]]).encode("utf-8")).hexdigest()
 
 
 def scope_label(khoa_tu: int | None, khoa_den: int | None) -> str:
@@ -61,7 +65,8 @@ def format_context(items: list[dict]) -> str:
     return "\n\n".join(f"[{i}] (Phạm vi áp dụng: {it['scope']})\n{it['text']}" for i, it in enumerate(items, 1))
 
 
-def build_messages(version: str, question: str, items: list[dict], user_ctx: dict | None = None, multi_version: bool = False) -> list[dict]:
+def build_messages(version: str, question: str, items: list[dict], user_ctx: dict | None = None, multi_version: bool = False,
+                   top_doc: bool = False) -> list[dict]:
     p = get_prompt(version)
     ctx_bits = []
     if user_ctx and user_ctx.get("khoa") is not None:
@@ -70,7 +75,7 @@ def build_messages(version: str, question: str, items: list[dict], user_ctx: dic
         ctx_bits.append(f"bậc {user_ctx['bac_dao_tao']}")
     ctx_line = f"(Thông tin người hỏi: {', '.join(ctx_bits)})\n" if ctx_bits else ""
     user = p["user"].format(question=question, ctx_line=ctx_line, context=format_context(items),
-                            extra=("\n" + p["multi_version_extra"] + "\n") if multi_version else "")
+                            extra=("\n" + p["multi_version_extra"] + "\n") if multi_version else (("\n" + p["top_doc_extra"] + "\n") if top_doc else ""))
     return [{"role": "system", "content": p["system"]}, {"role": "user", "content": user}]
 
 

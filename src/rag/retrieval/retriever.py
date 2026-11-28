@@ -35,6 +35,8 @@ class RetrievalResult:
     context: dict = field(default_factory=dict)
     max_rerank_score: float | None = None                             # sigmoid(logit) cao nhất
     max_rerank_logit: float | None = None                             # logit thô cao nhất (trước sigmoid); CHƯA đặt ngưỡng từ chối
+    max_dense_cosine: float | None = None                             # cosine cao nhất trong truy vấn dense (None nếu mode không có dense)
+    max_bm25: float | None = None                                     # điểm BM25 cao nhất trong truy vấn BM25 (None nếu mode không có BM25)
     duplicates: list[dict] = field(default_factory=list)
     timings: dict[str, float] = field(default_factory=dict)           # giây
 
@@ -94,6 +96,7 @@ class Retriever:
             hits = [_cand(p) for p in search_dense(self.client, name, vec, flt, k)]
             tm["dense"] = time.perf_counter() - t
             lists["dense"] = [h["point_id"] for h in hits]
+            res.max_dense_cosine = max((h["score"] for h in hits), default=None)
             by_id.update({h["point_id"]: h for h in hits})
             res.candidates["dense"] = [_row(i, h) for i, h in enumerate(hits, 1)]
         if mode in ("bm25", "hybrid", *RERANK_MODES):
@@ -101,6 +104,7 @@ class Retriever:
             hits = [_cand(p) for p in search_sparse(self.client, name, pq.text, flt, k)]
             tm["sparse"] = time.perf_counter() - t
             lists["bm25"] = [h["point_id"] for h in hits]
+            res.max_bm25 = max((h["score"] for h in hits), default=None)
             by_id.update({h["point_id"]: h for h in hits})
             res.candidates["bm25"] = [_row(i, h) for i, h in enumerate(hits, 1)]
         t = time.perf_counter()

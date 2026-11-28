@@ -1,8 +1,9 @@
-"""Luồng trả lời: chặn sớm -> retrieval -> từ chối theo ngưỡng -> phát hiện đa phiên bản -> sinh có trích dẫn -> hậu kiểm.
+"""Luồng trả lời: (a) chặn câu hỏi cá nhân -> (b) cổng độ liên quan -> (c) phát hiện đa phiên bản -> (d) sinh câu trả lời có trích dẫn + hậu kiểm.
 
     answer(query, user_ctx=None) -> AnswerResult
 
-Mọi tham số (mô hình, ngưỡng từ chối, hành vi đa phiên bản, retrieval mặc định) đọc từ configs/llm.yaml và configs/retrieval.yaml.
+Mọi tham số (mô hình, ngưỡng, hành vi đa phiên bản, retrieval mặc định) đọc từ configs/llm.yaml và configs/retrieval.yaml.
+Cổng độ liên quan dùng max_dense_cosine / max_rerank_logit (KHÔNG dùng điểm RRF); ngưỡng null = tắt.
 Retriever và LLM được inject để test không cần mạng.
 """
 from __future__ import annotations
@@ -39,20 +40,24 @@ class AnswerResult:
         return d
 
 
+@dataclass
+class Plan:
+    """Kết quả các bước (a)–(c): quyết định trước khi gọi LLM."""
+    res: object
+    summary: dict
+    items: list
+    cites: dict
+    decision: str                                   # generate | refuse_no_results | refuse_low_score | ask_clarify
+    multi: bool = False
+    top_doc: bool = False
+    versions: list = field(default_factory=list)
+    checks: dict = field(default_factory=dict)
+
+
 def _excerpt(text: str, n: int = 400) -> str:
     body = text.split("] ", 1)[1] if text.startswith("[") and "] " in text else text
     body = " ".join(body.split())
     return body if len(body) <= n else body[:n].rstrip() + "…"
-
-
-def hybrid_score(res) -> float | None:
-    """Điểm RRF cao nhất (chế độ có hybrid); None nếu chế độ không có RRF."""
-    rrf = (res.candidates or {}).get("rrf")
-    if rrf:
-        return float(rrf[0]["score"])
-    if res.mode == "hybrid" and res.final:
-        return float(res.final[0]["final_score"])
-    return None
 
 
 def summarize_retrieval(res) -> dict:
@@ -60,8 +65,8 @@ def summarize_retrieval(res) -> dict:
     return {"config": res.config, "mode": res.mode,
             "parsed_query": {"khoa": pq.khoa, "bac_dao_tao": pq.bac_dao_tao, "hoc_ky": pq.hoc_ky, "nam_hoc": pq.nam_hoc,
                              "ma_hoc_phan": pq.ma_hoc_phan, "flags": pq.flags},
-            "filters": res.filters, "hybrid_score": hybrid_score(res), "max_rerank_logit": res.max_rerank_logit,
-            "max_rerank_score": res.max_rerank_score,
+            "filters": res.filters, "max_dense_cosine": res.max_dense_cosine, "max_bm25": res.max_bm25,
+            "max_rerank_logit": res.max_rerank_logit, "max_rerank_score": res.max_rerank_score,
             "top": [{"chunk_id": c["chunk_id"], "doc_id": c["payload"]["doc_id"], "score": round(float(c["final_score"]), 4),
                      "khoa": [c["payload"].get("khoa_tu"), c["payload"].get("khoa_den")]} for c in res.final],
             "n_context": len(res.context.get("items", [])), "context_tokens": res.context.get("tokens"), "timings": res.timings}
@@ -102,25 +107,71 @@ class Pipeline:
         return {"calls": len(calls), "input_tokens": i, "output_tokens": o, "cost_usd": cost_usd(self.cfg, i, o)}
 
     def _items(self, res) -> tuple[list[dict], dict]:
-        """Mục context đã đánh số [1..n] (kèm phạm vi áp dụng) và dict trích dẫn."""
+        """Mục context đã đánh số [1..n] (kèm phạm vi áp dụng, doc_id) và dict trích dẫn."""
         by_chunk = {c["chunk_id"]: c["payload"] for c in res.final}
         items, cites = [], {}
         for k, it in enumerate(res.context.get("items", []), 1):
             pl = next((by_chunk[ch] for ch in it["children"] if ch in by_chunk), {})
             scope = P.scope_label(pl.get("khoa_tu"), pl.get("khoa_den"))
-            items.append({"text": it["text"], "scope": scope})
             c = it["citation"]
+            items.append({"text": it["text"], "scope": scope, "doc_id": c["doc_id"], "khoa": (pl.get("khoa_tu"), pl.get("khoa_den"))})
             cites[k] = {"doc_id": c["doc_id"], "breadcrumb": c["breadcrumb"], "page_start": c["page_start"], "page_end": c["page_end"],
                         "source_url": c["source_url"], "scope": scope, "excerpt": _excerpt(it["text"])}
         return items, cites
+
+    def gate_reason(self, res) -> str | None:
+        """(b) Cổng độ liên quan: dưới ngưỡng thì từ chối. Ngưỡng null hoặc chỉ số không có (mode không có dense/rerank) = bỏ qua."""
+        rf = self.cfg.get("refusal") or {}
+        if rf.get("min_dense_cosine") is not None and res.max_dense_cosine is not None and res.max_dense_cosine < rf["min_dense_cosine"]:
+            return "low_score"
+        if rf.get("min_rerank_logit") is not None and res.max_rerank_logit is not None and res.max_rerank_logit < rf["min_rerank_logit"]:
+            return "low_score"
+        return None
+
+    def plan(self, query: str, user_ctx: dict | None = None, config: str | None = None, mode: str | None = None) -> Plan:
+        """Các bước retrieval -> (b) cổng độ liên quan -> (c) đa phiên bản. Không gọi LLM."""
+        rcfg = self.cfg.get("retrieval") or {}
+        res = self.retriever.retrieve(query, config or rcfg.get("config", "c2"), mode or rcfg.get("mode", "hybrid"), user_ctx)
+        summary = summarize_retrieval(res)
+        items, cites = self._items(res)
+        rf = self.cfg.get("refusal") or {}
+        checks = {"relevance_gate": {"max_dense_cosine": res.max_dense_cosine, "max_bm25": res.max_bm25, "max_rerank_logit": res.max_rerank_logit,
+                                     "min_dense_cosine": rf.get("min_dense_cosine"), "min_rerank_logit": rf.get("min_rerank_logit")}}
+        if not items:
+            return Plan(res, summary, items, cites, "refuse_no_results", checks=checks)
+        if self.gate_reason(res):
+            return Plan(res, summary, items, cites, "refuse_low_score", checks=checks)
+
+        multi = top_doc = False
+        versions: list = []
+        if res.parsed_query.khoa is None:  # câu hỏi và user_ctx đều không có khóa
+            versions = G.detect_versions([c["payload"] for c in res.final], top=3)
+            if versions:
+                labels = [P.scope_label(v["khoa_tu"], v["khoa_den"]) for v in versions]
+                checks["versions"] = {"detected": True, "scopes": labels, "behavior": self.cfg.get("multi_version", "ask_clarify")}
+                if self.cfg.get("multi_version", "ask_clarify") == "ask_clarify":
+                    return Plan(res, summary, items, cites, "ask_clarify", versions=versions, checks=checks)
+                multi = True
+            else:
+                checks["versions"] = {"detected": False}
+                # các văn bản KHÁC NHAU chỉ khác khóa (vd học phí K38 / K39): không hỏi lại, giữ văn bản điểm cao nhất, nêu rõ phạm vi khóa
+                if len({i["khoa"] for i in items}) >= 2:
+                    top_id = items[0]["doc_id"]
+                    keep = [(i, c) for (i, c) in zip(items, cites.values()) if i["doc_id"] == top_id]
+                    items = [i for i, _ in keep]
+                    cites = {n: c for n, (_, c) in enumerate(keep, 1)}
+                    top_doc = True
+                    checks["versions"]["restricted_to_top_doc"] = top_id
+        return Plan(res, summary, items, cites, "generate", multi=multi, top_doc=top_doc, versions=versions, checks=checks)
 
     # ---------------------------------------------------------------- luồng chính
     def answer(self, query: str, user_ctx: dict | None = None, config: str | None = None, mode: str | None = None) -> AnswerResult:
         t_all = time.perf_counter()
         cfg, base = self.cfg, self._base(query)
         timings: dict[str, float] = {}
+        calls: list = []
 
-        # 1. Chặn sớm: thông tin cá nhân của một người cụ thể
+        # (a) Chặn câu hỏi thông tin cá nhân của một người cụ thể: không retrieval, không LLM
         if (cfg.get("personal_info") or {}).get("enabled", True):
             personal, why = G.is_personal_query(query)
             if personal:
@@ -128,50 +179,29 @@ class Pipeline:
                 return AnswerResult(answer=cfg["personal_info"]["message"], behavior="refuse", reason="personal_info",
                                     checks={"personal_info": why}, usage=self._usage([]), timings=timings, **base)
 
-        # 2. Retrieval
-        rcfg = cfg.get("retrieval") or {}
+        # retrieval + (b) cổng độ liên quan + (c) đa phiên bản
         t = time.perf_counter()
-        res = self.retriever.retrieve(query, config or rcfg.get("config", "c2"), mode or rcfg.get("mode", "hybrid"), user_ctx)
+        pl = self.plan(query, user_ctx, config, mode)
         timings["retrieve"] = round(time.perf_counter() - t, 4)
-        summary = summarize_retrieval(res)
-        items, cites = self._items(res)
-        checks: dict = {}
+        res, summary, items, cites, checks = pl.res, pl.summary, pl.items, pl.cites, pl.checks
 
-        def refuse(msg: str, reason: str, followup=None, behavior="refuse", extra_checks=None) -> AnswerResult:
+        def refuse(msg: str, reason: str, followup=None, behavior="refuse") -> AnswerResult:
             timings["total"] = round(time.perf_counter() - t_all, 4)
             return AnswerResult(answer=msg, behavior=behavior, reason=reason, citations=cites if reason == "citation_failed" else {},
-                                checks={**checks, **(extra_checks or {})}, retrieval=summary, usage=self._usage(calls), timings=timings,
-                                followup=followup, **base)
+                                checks=checks, retrieval=summary, usage=self._usage(calls), timings=timings, followup=followup, **base)
 
-        calls: list = []
-        # 3. Từ chối khi điểm retrieval dưới ngưỡng (ngưỡng null = chưa bật)
-        rf = cfg.get("refusal") or {}
-        hs = summary["hybrid_score"]
-        checks["refusal"] = {"hybrid_score": hs, "max_rerank_logit": res.max_rerank_logit,
-                             "min_hybrid_score": rf.get("min_hybrid_score"), "min_rerank_logit": rf.get("min_rerank_logit")}
-        if not items:
+        if pl.decision == "refuse_no_results":
             return refuse(P.MSG_NO_RESULTS.format(contact=self.contact_for(query)), "no_results")
-        if rf.get("min_hybrid_score") is not None and hs is not None and hs < rf["min_hybrid_score"]:
+        if pl.decision == "refuse_low_score":
             return refuse(P.MSG_LOW_SCORE.format(contact=self.contact_for(query)), "low_score")
-        if rf.get("min_rerank_logit") is not None and res.max_rerank_logit is not None and res.max_rerank_logit < rf["min_rerank_logit"]:
-            return refuse(P.MSG_LOW_SCORE.format(contact=self.contact_for(query)), "low_score")
+        if pl.decision == "ask_clarify":
+            labels = checks["versions"]["scopes"]
+            return refuse(f"{P.MSG_ASK_KHOA} (Có các phiên bản áp dụng cho: {'; '.join(labels)}.)", "need_khoa",
+                          followup={"type": "khoa", "options": labels}, behavior="ask_clarify")
+        multi = pl.multi
 
-        # 4. Đa phiên bản theo khóa (chỉ khi câu hỏi và user_ctx đều không có khóa)
-        multi = False
-        if res.parsed_query.khoa is None:
-            versions = G.detect_versions([c["payload"] for c in res.final])
-            if versions:
-                labels = [P.scope_label(v["khoa_tu"], v["khoa_den"]) for v in versions]
-                checks["versions"] = {"detected": True, "scopes": labels, "behavior": cfg.get("multi_version", "ask_clarify")}
-                if cfg.get("multi_version", "ask_clarify") == "ask_clarify":
-                    msg = f"{P.MSG_ASK_KHOA} (Có các phiên bản áp dụng cho: {'; '.join(labels)}.)"
-                    return refuse(msg, "need_khoa", followup={"type": "khoa", "options": labels}, behavior="ask_clarify")
-                multi = True
-            else:
-                checks["versions"] = {"detected": False}
-
-        # 5. Sinh câu trả lời có đánh số [1]..[n]
-        messages = P.build_messages(base["prompt_version"], query, items, user_ctx, multi_version=multi)
+        # (d) Sinh câu trả lời có đánh số [1]..[n]
+        messages = P.build_messages(base["prompt_version"], query, items, user_ctx, multi_version=multi, top_doc=pl.top_doc)
         context_text = "\n".join(f"{i['scope']}\n{i['text']}" for i in items)  # gồm nhãn phạm vi (số khóa) đã đưa vào prompt
         t = time.perf_counter()
         r = self.llm.chat(messages, base["prompt_version"])
@@ -184,7 +214,7 @@ class Pipeline:
             checks["model_refusal"] = True
             return refuse(P.MSG_LOW_SCORE.format(contact=self.contact_for(query)), "not_in_context")
 
-        # 6. Hậu kiểm + sinh lại tối đa max_regenerations lần
+        # Hậu kiểm + sinh lại tối đa max_regenerations lần
         n = len(items)
         regens = 0
         while True:
@@ -211,17 +241,18 @@ class Pipeline:
         checks["citations"] = cit
         checks["numbers"] = {"unsupported_numbers": bad["numbers"], "unsupported_codes": bad["codes"], "dropped_sentences": 0}
 
-        if not cit["ok"]:  # vẫn không đạt sau khi sinh lại: không chắc chắn, kèm danh sách nguồn
+        def uncertain() -> AnswerResult:
             src = "\n".join(f"[{k}] {c['breadcrumb']} (trang {c['page_start']}-{c['page_end']})" for k, c in cites.items())
             return refuse(P.MSG_UNCERTAIN.format(contact=self.contact_for(query)) + "\n" + src, "citation_failed")
+
+        if not cit["ok"]:  # vẫn không đạt sau khi sinh lại: không chắc chắn, kèm danh sách nguồn
+            return uncertain()
         if bad["numbers"] or bad["codes"]:  # vẫn còn số không có căn cứ: bỏ câu chứa số đó và ghi chú
             text, dropped = G.drop_unsupported_sentences(text, bad)
             checks["numbers"]["dropped_sentences"] = dropped
-            cit2 = G.check_citations(text, n)
-            checks["citations"] = cit2
-            if not cit2["ok"]:
-                src = "\n".join(f"[{k}] {c['breadcrumb']} (trang {c['page_start']}-{c['page_end']})" for k, c in cites.items())
-                return refuse(P.MSG_UNCERTAIN.format(contact=self.contact_for(query)) + "\n" + src, "citation_failed")
+            checks["citations"] = G.check_citations(text, n)
+            if not checks["citations"]["ok"]:
+                return uncertain()
             text = text + "\n\n" + P.NOTE_DROPPED
 
         timings["total"] = round(time.perf_counter() - t_all, 4)
@@ -230,30 +261,25 @@ class Pipeline:
 
     # ---------------------------------------------------------------- dry-run chi phí
     def estimate(self, questions: list[str], user_ctx: dict | None = None, out_tokens: tuple[int, int] = (150, 450)) -> list[dict]:
-        """Không gọi LLM: chạy retrieval, dựng prompt, đếm token đầu vào (tiktoken cl100k_base) và ước tính chi phí."""
+        """Không gọi LLM: chạy retrieval + các bước (a)–(c), dựng prompt, đếm token đầu vào (tiktoken cl100k_base), ước tính chi phí."""
         from rag.embedding.openai_embedder import count_tokens
         rows = []
-        rcfg = self.cfg.get("retrieval") or {}
         for q in questions:
-            personal, why = G.is_personal_query(q) if (self.cfg.get("personal_info") or {}).get("enabled", True) else (False, "")
-            if personal:
-                rows.append({"question": q, "behavior": "refuse (chặn sớm, không gọi LLM)", "input_tokens": 0, "calls": 0})
+            if (self.cfg.get("personal_info") or {}).get("enabled", True) and G.is_personal_query(q)[0]:
+                rows.append({"question": q, "behavior": "refuse (chặn sớm)", "decision": "personal", "input_tokens": 0, "calls": 0})
                 continue
-            res = self.retriever.retrieve(q, rcfg.get("config", "c2"), rcfg.get("mode", "hybrid"), user_ctx)
-            items, _ = self._items(res)
-            summ = summarize_retrieval(res)
-            msgs = P.build_messages(self.cfg["prompt_version"], q, items, user_ctx)
-            tin = sum(count_tokens([m["content"] for m in msgs]))
-            versions = G.detect_versions([c["payload"] for c in res.final]) if res.parsed_query.khoa is None else []
-            skip = (not items) or (versions and self.cfg.get("multi_version", "ask_clarify") == "ask_clarify")
-            rf = self.cfg.get("refusal") or {}
-            if rf.get("min_hybrid_score") is not None and summ["hybrid_score"] is not None and summ["hybrid_score"] < rf["min_hybrid_score"]:
-                skip = True
+            pl = self.plan(q, user_ctx)
+            gen = pl.decision == "generate"
+            tin = 0
+            if gen:
+                msgs = P.build_messages(self.cfg["prompt_version"], q, pl.items, user_ctx, multi_version=pl.multi, top_doc=pl.top_doc)
+                tin = sum(count_tokens([m["content"] for m in msgs]))
             lo, hi = out_tokens
-            rows.append({"question": q, "behavior": "hỏi lại/từ chối (không gọi LLM)" if skip else "gọi LLM", "input_tokens": 0 if skip else tin,
-                         "calls": 0 if skip else 1, "out_low": lo, "out_high": min(hi, self.cfg.get("max_output_tokens", 600)),
-                         "hybrid_score": summ["hybrid_score"], "n_context": len(items),
-                         "versions": [P.scope_label(v["khoa_tu"], v["khoa_den"]) for v in versions]})
+            rows.append({"question": q, "decision": pl.decision, "behavior": "gọi LLM" if gen else {"ask_clarify": "hỏi lại khóa"}.get(pl.decision, "từ chối"),
+                         "input_tokens": tin, "calls": 1 if gen else 0, "out_low": lo if gen else 0,
+                         "out_high": min(hi, self.cfg.get("max_output_tokens", 600)) if gen else 0,
+                         "max_dense_cosine": pl.res.max_dense_cosine, "max_bm25": pl.res.max_bm25, "n_context": len(pl.items),
+                         "versions": [P.scope_label(v["khoa_tu"], v["khoa_den"]) for v in pl.versions], "top_doc": pl.top_doc})
         return rows
 
 

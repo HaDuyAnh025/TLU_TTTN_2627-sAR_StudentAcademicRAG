@@ -2,19 +2,22 @@
 model: gpt-4o-mini            # theo stack đã chốt; đổi được
 temperature: 0
 max_output_tokens: 600
-price_per_1m_tokens: {input: null, output: null}   # TỰ ĐIỀN (USD / 1 triệu token); null thì chỉ báo token, không quy ra tiền
+price_per_1m_tokens: {input: 0.15, output: 0.60}   # USD / 1 triệu token (gpt-4o-mini); null thì chỉ báo token, không quy ra tiền
 prompt_version: v1
 usage_log: data/processed/llm_usage.jsonl
 
 # Retrieval cho tầng trả lời. Cấu hình cuối (rerank, ngưỡng) sẽ chốt từ kết quả chấm trên tập dev.
 retrieval: {config: c2, mode: hybrid}   # mode: dense | bm25 | hybrid | hybrid_rerank | hybrid_rerank_fused
 
-# Từ chối khi điểm retrieval thấp. null = CHƯA bật kiểm tra đó (chờ đường cong trên dev).
+# Cổng độ liên quan: từ chối khi điểm thấp hơn ngưỡng. null = TẮT kiểm tra đó (chờ đường cong trên tập dev).
+# KHÔNG dùng điểm RRF (chỉ dựa vào hạng nên không phân biệt được câu ngoài phạm vi).
 refusal:
-  min_hybrid_score: null      # so với điểm RRF của chunk đầu (mode hybrid; thang 0–2/(rrf_k+1) ≈ 0,033)
+  min_dense_cosine: null      # so với max_dense_cosine (cosine cao nhất của truy vấn dense)
   min_rerank_logit: null      # so với max_rerank_logit (chỉ có ở mode có rerank)
 
-# Nhiều phiên bản của cùng một văn bản (khác khoa_tu/khoa_den) mà câu hỏi và user_ctx không có khóa:
+# Chỉ hỏi lại khóa khi QUA cổng độ liên quan VÀ trong top-3 có >= 2 chunk thuộc CÙNG một văn bản gốc (cùng tiêu đề chuẩn hóa) nhưng khác phạm vi khóa,
+# mà câu hỏi và user_ctx không có khóa. Văn bản khác nhau chỉ khác khóa (vd học phí K38 và K39): KHÔNG hỏi lại, trả lời theo văn bản có điểm cao nhất.
+# Hành vi khi phát hiện nhiều phiên bản:
 #   ask_clarify   = hỏi lại "Bạn là sinh viên khóa nào?" (mặc định, KHÔNG đoán)
 #   multi_version = trả lời tách theo từng phiên bản, ghi rõ áp dụng cho khóa nào
 multi_version: ask_clarify

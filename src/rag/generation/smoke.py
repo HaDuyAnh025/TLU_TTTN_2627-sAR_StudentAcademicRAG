@@ -32,12 +32,12 @@ def dry_run(pipeline, user_ctx: dict | None = None) -> list[dict]:
     hi = sum(r.get("out_high", 0) for r in rows if r["calls"])
     print(f"[DRY-RUN] mô hình {pipeline.cfg['model']}, prompt {pipeline.cfg['prompt_version']}, retrieval {pipeline.cfg['retrieval']}")
     for (q, why), r in zip(all_questions(), rows):
-        extra = f" điểm_hybrid={r['hybrid_score']:.4f} ngữ_cảnh={r['n_context']}" if r.get("hybrid_score") is not None else ""
-        ver = f" nhiều_phiên_bản={r['versions']}" if r.get("versions") else ""
-        print(f"  - {q[:62]:62s} -> {r['behavior']:34s} vào={r['input_tokens']:5d} token{extra}{ver}")
+        extra = f" cos={r['max_dense_cosine']:.4f} bm25={r['max_bm25']:.2f}" if r.get("max_dense_cosine") is not None else ""
+        ver = f" nhiều_phiên_bản={r['versions']}" if r.get("versions") else (" giữ_văn_bản_điểm_cao_nhất" if r.get("top_doc") else "")
+        print(f"  - {q[:58]:58s} -> {r['behavior']:14s} vào={r['input_tokens']:5d}{extra}{ver}")
     print(f"  TỔNG: {tot_calls} lần gọi LLM, token vào {tot_in}, token ra ước tính {lo}–{hi} (tối đa {tot_calls * pipeline.cfg['max_output_tokens']}); "
           f"mỗi lần sinh lại thêm ≈ 1 lần gọi nữa (tối đa +{tot_calls} lần)")
-    if price.get("input") is None or price.get("output") is None:
+    if price.get("input") is None or price.get("output") is None:  # noqa
         print("  Chi phí: CHƯA QUY RA TIỀN vì price_per_1m_tokens (input/output) trong configs/llm.yaml còn null")
     else:
         c_lo = tot_in / 1e6 * price["input"] + lo / 1e6 * price["output"]
@@ -54,9 +54,27 @@ def run(pipeline, user_ctx: dict | None = None) -> list[dict]:
         print(f"\n{'=' * 78}\n[{i}] {q}   ({why})\n    hành vi: {r.behavior}  lý do: {r.reason}  prompt {r.prompt_version}/{r.prompt_sha256[:12]}")
         print(f"    thời gian (s): {r.timings}")
         print(f"    token: {r.usage}")
-        print(f"    hậu kiểm: {json.dumps(r.checks, ensure_ascii=False, default=str)[:600]}")
+        rt = r.retrieval
+        if rt:
+            print(f"    độ liên quan: max_dense_cosine={rt['max_dense_cosine']:.4f}  max_bm25={rt['max_bm25']:.2f}  max_rerank_logit={rt['max_rerank_logit']}")
+        else:
+            print("    độ liên quan: — (chặn trước retrieval)")
+        print(f"    hậu kiểm: {json.dumps({k: v for k, v in r.checks.items() if k != 'relevance_gate'}, ensure_ascii=False, default=str)[:700]}")
         print("    ---- câu trả lời ----")
         print("    " + r.answer.replace("\n", "\n    "))
         for k, c in r.citations.items():
             print(f"    [{k}] {c['breadcrumb'][:70]} | {c['doc_id']} | tr.{c['page_start']}-{c['page_end']} | {c['scope']}")
+    gate_table(out)
     return out
+
+
+def gate_table(results: list[dict]) -> None:
+    """Bảng khoảng cách độ liên quan giữa câu trong phạm vi và ngoài phạm vi (để chọn ngưỡng)."""
+    print("\n" + "=" * 78 + "\nmax_dense_cosine / max_bm25 từng câu:")
+    for (q, why), r in zip(all_questions(), results):
+        rt = r.get("retrieval") or {}
+        c, b = rt.get("max_dense_cosine"), rt.get("max_bm25")
+        tag = "TRONG phạm vi" if why == "smoke" else "NGOÀI/khó   "
+        cs = "—" if c is None else format(c, ".4f")
+        bs = "—" if b is None else format(b, ".2f")
+        print(f"  {tag} cos={cs:>7} bm25={bs:>6}  {r['behavior']:13s} {q[:56]}")
