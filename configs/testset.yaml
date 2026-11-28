@@ -6,13 +6,13 @@ overgen: 0.4                  # sinh dư 40% để còn loại
 generation:
   model: null                 # null = lấy configs/ocr.yaml: vlm.openai.model (cùng cấu hình OpenAI đang dùng trong repo)
   temperature: 0
-  max_completion_tokens: 1500
+  max_completion_tokens: 1200
   # USD / 1 triệu token. TỰ ĐIỀN theo bảng giá OpenAI hiện tại; null thì dry-run chỉ báo token, không quy ra tiền.
-  price_per_1m_tokens: {input: null, output: null}
-  max_cost_usd: null          # vượt thì dừng trước khi gọi API (chỉ kiểm được khi đã điền giá)
+  price_per_1m_tokens: {input: 0.75, output: 4.50}   # gpt-5.4-mini
+  max_cost_usd: 2             # vượt thì dừng trước khi gọi API (chỉ kiểm được khi đã điền giá)
   unit_chars: [250, 2800]     # độ dài đơn vị sinh (ký tự): ngắn hơn bị bỏ, dài hơn thì tách theo Khoản/nhóm dòng
   table_rows: [5, 10]         # số dòng dữ liệu của một đơn vị bảng
-  expected_output_tokens: 260 # dùng để ước tính dry-run
+  expected_output_tokens: 450 # dùng để ước tính dry-run
 
 auto_reject:
   copy_run_words: 8           # câu hỏi chép nguyên cụm >= ngần này từ liên tiếp của span thì loại

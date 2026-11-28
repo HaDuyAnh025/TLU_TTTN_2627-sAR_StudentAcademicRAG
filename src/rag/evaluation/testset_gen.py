@@ -565,7 +565,8 @@ class OpenAIChat:
                 r = self.client().chat.completions.create(**kw)
                 u = r.usage
                 return (r.choices[0].message.content or "").strip(), {"input_tokens": getattr(u, "prompt_tokens", None),
-                                                                      "output_tokens": getattr(u, "completion_tokens", None)}
+                                                                      "output_tokens": getattr(u, "completion_tokens", None),
+                                                                      "finish_reason": getattr(r.choices[0], "finish_reason", None)}
             except openai.RateLimitError as e:
                 if is_quota_error(e):
                     raise QuotaExhausted(f"{type(e).__name__}: hết quota/credit OpenAI") from None
@@ -719,6 +720,10 @@ def build_questions(calls: list[dict], raw: list[dict], cfg: dict, docs: dict[st
     for cid in sorted(by_call):
         c, r = by_call[cid], raws.get(cid)
         if r is None or cid in seen_gen:
+            continue
+        fr = (r.get("usage") or {}).get("finish_reason")
+        if fr is not None and fr != "stop":
+            rej(cid, "bi_cat_cut", finish_reason=fr)
             continue
         js = _parse_json(r["response"])
         if js is None:

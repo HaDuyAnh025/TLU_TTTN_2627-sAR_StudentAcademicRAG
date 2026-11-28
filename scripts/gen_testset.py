@@ -106,6 +106,9 @@ def main() -> None:
         if not a.yes:
             print("\nChưa gọi API. Xác nhận bằng: python scripts/gen_testset.py --yes")
             return
+        mc = cfg["generation"].get("max_cost_usd")
+        if mc is not None and info["cost_usd"] is not None and info["cost_usd"] > mc:
+            raise SystemExit(f"CHƯA gọi API: chi phí dry-run {info['cost_usd']:.3f} USD > max_cost_usd={mc}.")
         ok, why = frozen_ok()
         if not ok and not a.skip_frozen_check:
             raise SystemExit(f"CHƯA gọi API: FROZEN.md mới chưa có dòng 'Nguồn: clean sau khi gộp label…' ({why}). Chờ bộ chunk mới rồi chạy lại "

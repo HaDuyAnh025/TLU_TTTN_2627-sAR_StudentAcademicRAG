@@ -207,3 +207,14 @@ def test_version_diff_detects_changed_numbers():
     d = G.find_version_diffs({"2024": a, "2025": b, "2026": b}, pivot="2025")
     assert d and d[0]["num_diff"] and set(d[0]["blocks"]) == {"2024", "2025", "2026"}
     assert G.find_version_diffs({"2024": b, "2025": b, "2026": b}, pivot="2025") == []
+
+
+def test_truncated_response_is_rejected_with_reason(docs):
+    c = fake_call()
+    resp = {"question": "Mỗi kỳ chính em đăng ký nhiều nhất mấy tín chỉ vậy?", "answer_ref": "25", "quotes": ["Sinh viên được đăng ký tối đa 25 tín chỉ trong một học kỳ chính"]}
+    raw = raw_for(c, resp)
+    raw["usage"] = {"finish_reason": "length"}
+    ok, rej = G.build_questions([c], [raw], cfg(), docs)
+    assert not ok and rej[0]["reason"] == "bi_cat_cut"
+    raw["usage"] = {"finish_reason": "stop"}
+    assert len(G.build_questions([c], [raw], cfg(), docs)[0]) == 1
