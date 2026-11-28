@@ -21,7 +21,8 @@ from rag.retrieval import normalize as N
 DECISIONS = ["Chấp nhận", "Sửa", "Loại", "Không chắc"]
 BUOI_OF = {"quy_che": 1, "ctdt": 2, "hoc_phi": 2, "hoc_bong": 2, "quy_trinh": 2, "thong_bao": 2, "ke_hoach": 3, "lich_thi": 3, "tkb": 3, "ngoai_pham_vi": 3}
 ORDER = ["quy_che", "ctdt", "hoc_phi", "hoc_bong", "quy_trinh", "thong_bao", "ke_hoach", "lich_thi", "tkb", "ngoai_pham_vi"]
-DEICTIC = re.compile(r"(?<!\w)(quy chế này|quyết định này|văn bản này|thông báo này|tài liệu này|nêu trên|văn bản trên)(?!\w)", re.I)
+DEICTIC = re.compile(r"(?<!\w)(quy chế này|quyết định này|văn bản này|thông báo này|tài liệu này|nêu trên|văn bản trên"
+    r"|(?:trong|theo|của|ở) (?:danh mục|bảng|khung chương trình|chương trình|kế hoạch|danh sách|lịch|biểu|phụ lục|mục|điều|khoản) này)(?!\w)", re.I)
 MOC_TYPES = ("lich_thi", "tkb", "ke_hoach", "hoc_phi")
 COLS = ["buoi", "stt", "id", "doc_type", "type", "expected_behavior", "khoa", "cau_hoi", "cau_tra_loi_tham_chieu", "ten_van_ban", "phien_ban",
         "trich_doan_span", "ngu_canh", "lexical_overlap", "co", "CAN_KIEM_TRA", "khac_that", "doan_khac_nhau", "quyet_dinh", "ghi_chu"]
