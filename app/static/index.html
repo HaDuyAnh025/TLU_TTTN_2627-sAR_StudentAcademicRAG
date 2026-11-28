@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trợ lý tra cứu học vụ</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1d2433; --muted:#667085; --line:#e3e6ec; --brand:#1f4e9c; --ok:#1a7f4b; --warn:#b54708; --ask:#6941c6; --bad:#b42318; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#12151b; --card:#1b2029; --ink:#e8ebf1; --muted:#98a2b3; --line:#2b3240; --brand:#7aa2f7; --ok:#5ed39a; --warn:#f5a85c; --ask:#b79cff; --bad:#ff8a80; } }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.55 system-ui,"Segoe UI",Roboto,sans-serif; }
+  main { max-width:860px; margin:0 auto; padding:20px 16px 48px; }
+  h1 { font-size:22px; margin:8px 0 2px; } .sub { color:var(--muted); margin:0 0 16px; font-size:14px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px; margin-bottom:14px; }
+  textarea { width:100%; min-height:72px; resize:vertical; padding:10px 12px; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--ink); font:inherit; }
+  .row { display:flex; gap:10px; align-items:center; margin-top:10px; flex-wrap:wrap; }
+  select, button { font:inherit; padding:8px 12px; border-radius:8px; border:1px solid var(--line); background:var(--card); color:var(--ink); }
+  button.primary { background:var(--brand); color:#fff; border-color:var(--brand); cursor:pointer; } button.primary:disabled { opacity:.6; cursor:wait; }
+  .badge { display:inline-block; padding:2px 10px; border-radius:999px; font-size:13px; font-weight:600; border:1px solid currentColor; }
+  .b-answer { color:var(--ok); } .b-multi_version { color:var(--warn); } .b-ask_clarify { color:var(--ask); } .b-refuse { color:var(--bad); }
+  #answer { white-space:pre-wrap; margin:10px 0; }
+  .cite { border:0; background:transparent; color:var(--brand); font-weight:700; padding:0 2px; cursor:pointer; text-decoration:underline; }
+  .meta { color:var(--muted); font-size:13px; } .err { color:var(--bad); }
+  #src h3 { margin:0 0 6px; font-size:15px; } #src blockquote { margin:8px 0; padding:8px 12px; border-left:3px solid var(--brand); background:var(--bg); white-space:pre-wrap; }
+  a { color:var(--brand); } ul.srcs { margin:6px 0 0; padding-left:20px; }
+  [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Trợ lý tra cứu học vụ</h1>
+  <p class="sub">Trả lời dựa trên văn bản của Trường, kèm trích dẫn. Bản demo.</p>
+
+  <form class="card" id="form">
+    <label for="q" class="meta">Câu hỏi của bạn</label>
+    <textarea id="q" maxlength="1000" placeholder="Ví dụ: Sinh viên được đăng ký tối đa bao nhiêu tín chỉ một học kỳ?" required></textarea>
+    <div class="row">
+      <label class="meta" for="khoa">Khóa (tùy chọn)</label>
+      <select id="khoa"><option value="">Không chọn</option></select>
+      <button class="primary" id="go" type="submit">Hỏi</button>
+      <span class="meta" id="status"></span>
+    </div>
+  </form>
+
+  <section class="card" id="result" hidden>
+    <div><span class="badge" id="badge"></span> <span class="meta" id="reason"></span></div>
+    <div id="answer"></div>
+    <div class="meta" id="timing"></div>
+  </section>
+
+  <section class="card" id="src" hidden>
+    <h3 id="src-title"></h3>
+    <div class="meta" id="src-meta"></div>
+    <blockquote id="src-text"></blockquote>
+    <a id="src-link" target="_blank" rel="noopener noreferrer" hidden>Mở văn bản gốc</a>
+  </section>
+</main>
+<script>
+(function () {
+  var LABEL = { answer: "Trả lời", refuse: "Từ chối", ask_clarify: "Hỏi lại", multi_version: "Trả lời theo từng phiên bản" };
+  var $ = function (id) { return document.getElementById(id); };
+  var sel = $("khoa");
+  for (var k = 32; k <= 42; k++) { var o = document.createElement("option"); o.value = k; o.textContent = "Khóa " + k; sel.appendChild(o); }
+  var citations = {};
+
+  function showSource(k) {
+    var c = citations[k]; if (!c) return;
+    $("src").hidden = false;
+    $("src-title").textContent = "[" + k + "] " + (c.breadcrumb || c.doc_id);
+    $("src-meta").textContent = "Phạm vi áp dụng: " + (c.scope || "—") + " · Trang " + (c.page_start == null ? "?" : c.page_start) +
+      (c.page_end != null && c.page_end !== c.page_start ? "–" + c.page_end : "") + " · " + c.doc_id;
+    $("src-text").textContent = c.excerpt || "";
+    var a = $("src-link");
+    if (c.source_url && /^https?:\/\//i.test(c.source_url)) { a.href = c.source_url; a.hidden = false; } else { a.hidden = true; }
+    $("src").scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+
+  function renderAnswer(text) {
+    var box = $("answer"); box.textContent = "";
+    var re = /\[(\d+(?:\s*[,;]\s*\d+)*)\]/g, last = 0, m;
+    while ((m = re.exec(text)) !== null) {
+      box.appendChild(document.createTextNode(text.slice(last, m.index)));
+      var ks = m[1].split(/[,;]/);
+      for (var i = 0; i < ks.length; i++) {
+        var n = parseInt(ks[i], 10), b = document.createElement("button");
+        b.type = "button"; b.className = "cite"; b.textContent = "[" + n + "]";
+        b.title = "Xem đoạn nguồn " + n; b.addEventListener("click", (function (x) { return function () { showSource(x); }; })(n));
+        box.appendChild(b);
+      }
+      last = re.lastIndex;
+    }
+    box.appendChild(document.createTextNode(text.slice(last)));
+  }
+
+  $("form").addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    var body = { question: $("q").value.trim() };
+    if (sel.value) body.khoa = parseInt(sel.value, 10);
+    $("go").disabled = true; $("status").textContent = "Đang xử lý…"; $("status").className = "meta";
+    var t0 = performance.now();
+    fetch("/api/ask", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+      .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); })
+      .then(function (x) {
+        if (!x.ok) { throw new Error(typeof x.j.detail === "string" ? x.j.detail : "Yêu cầu không hợp lệ"); }
+        var d = x.j; citations = d.citations || {};
+        $("result").hidden = false; $("src").hidden = true;
+        var b = $("badge"); b.textContent = LABEL[d.behavior] || d.behavior; b.className = "badge b-" + d.behavior;
+        $("reason").textContent = d.reason ? "(" + d.reason + ")" : "";
+        renderAnswer(d.answer);
+        var tm = d.timings || {}, us = d.usage || {};
+        $("timing").textContent = "Thời gian: " + (performance.now() - t0 > 0 ? ((performance.now() - t0) / 1000).toFixed(1) : "?") + " s (máy chủ " +
+          (tm.total != null ? tm.total.toFixed(2) : "?") + " s; truy xuất " + (tm.retrieve != null ? tm.retrieve.toFixed(2) : "—") + " s, sinh " +
+          (tm.generate != null ? tm.generate.toFixed(2) : "—") + " s) · token " + (us.input_tokens || 0) + "+" + (us.output_tokens || 0);
+        if (d.behavior === "ask_clarify") sel.focus();
+        $("status").textContent = "";
+      })
+      .catch(function (e) { $("status").textContent = e.message; $("status").className = "meta err"; })
+      .then(function () { $("go").disabled = false; });
+  });
+})();
+</script>
+</body>
+</html>

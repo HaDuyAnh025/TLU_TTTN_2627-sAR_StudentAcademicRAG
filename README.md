@@ -106,6 +106,27 @@ python scripts/ask.py "Điều kiện để được xét tốt nghiệp là gì
 
 Các tham số (kích thước chunk, mô hình embedding, top_k, reranker, LLM…) chỉnh trong thư mục `configs/`.
 
+## Trả lời có trích dẫn: CLI, API và giao diện demo
+
+Điều kiện: Qdrant đang chạy (`docker compose -f deploy/qdrant/docker-compose.yml up -d`), đã index bộ chunk đúng với `FROZEN.md`, và `OPENAI_API_KEY` trong `.env`.
+Cần thêm gói `fastapi` và `uvicorn` (chưa có trong `requirements.txt`).
+
+```powershell
+# Ước tính token/chi phí cho bộ 10 câu thử (KHÔNG gọi LLM); thêm --yes để chạy thật
+python scripts/ask.py --answer-smoke
+python scripts/ask.py --answer-smoke --yes
+
+# Một câu hỏi (không có --yes thì chỉ dry-run)
+python scripts/ask.py "Học phí học lại khóa 38 là bao nhiêu?" --answer --yes
+python scripts/ask.py "Quy chế đào tạo quy định tối đa bao nhiêu tín chỉ?" --answer --khoa 38 --yes
+
+# API + giao diện demo (một trang) tại http://localhost:8000
+uvicorn app.main:app --port 8000
+```
+
+- `POST /api/ask` nhận `{"question": "...", "khoa": 38, "bac_dao_tao": "dai_hoc", "config": "c2", "mode": "hybrid"}` (trừ `question`, mọi trường đều tùy chọn) và trả về câu trả lời kèm `behavior` (`answer` / `refuse` / `ask_clarify` / `multi_version`), trích dẫn `[k]`, kết quả hậu kiểm, token, thời gian. `GET /api/health` kiểm tra Qdrant và mô hình.
+- Cấu hình ở `configs/llm.yaml` (mô hình, giá, ngưỡng từ chối, hành vi khi thiếu khóa) và `configs/retrieval.yaml`. Giá (`price_per_1m_tokens`) để `null` thì chỉ báo token, không quy ra tiền.
+
 ## Lộ trình
 
 | Tuần | Nội dung | Thư mục chính |
