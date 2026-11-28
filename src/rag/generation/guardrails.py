@@ -1,0 +1,170 @@
+"""Chặn sớm và hậu kiểm cho câu trả lời: thông tin cá nhân, đa phiên bản theo khóa, trích dẫn [k], số liệu có trong context."""
+from __future__ import annotations
+
+import re
+import unicodedata
+from decimal import Decimal, InvalidOperation
+
+# ------------------------------------------------------------------------------------------------ thông tin cá nhân
+PERSONAL_KW = re.compile(
+    r"\b(điểm|bảng điểm|kết quả|gpa|cpa|thôi học|buộc thôi học|cảnh báo|học phí|công nợ|nợ môn|xếp loại|xếp hạng|học bổng|lịch học|lịch thi|rèn luyện)\b", re.I)
+STRONG_PERSONAL_SELF = re.compile(r"\b(điểm|bảng điểm|điểm số|kết quả học tập|gpa|cpa|công nợ|nợ môn)\s+(của\s+)?(tôi|em|mình|tớ)\b", re.I)
+ID_RE = re.compile(r"\b(?:mssv|msv|mã sinh viên|mã số sinh viên)\s*[:\-]?\s*[A-Za-z0-9]{6,12}\b|\b\d{8,10}\b", re.I)
+NAME_CUES = {"của", "bạn", "em", "anh", "chị", "sinh", "viên", "sv", "tên", "bạn", "cô", "thầy"}
+# Từ viết hoa thường gặp trong tên cơ quan/văn bản: không coi là họ tên
+INSTITUTION = {w.lower() for w in (
+    "Trường Đại Học Thăng Long Phòng Điều Khoản Quy Chế Quyết Định Thông Báo Bộ Giáo Dục Đào Tạo Việt Nam Hà Nội Khoa Khóa Khoá Chương Trình "
+    "Sinh Viên Hiệu Trưởng Tiếp Tài Chính Kế Toán Công Nghệ Tin Kinh Tế Quản Lý Sau Hội Đồng Ban Giám Hiệu Thư Viện Ký Túc Xá").split()}
+
+
+def _name_tokens(text: str) -> list[list[str]]:
+    """Các chuỗi >= 2 từ viết hoa kiểu Title Case liên tiếp (không phải từ khóa cơ quan) trong câu hỏi."""
+    runs, cur = [], []
+    for tok in re.findall(r"[^\W\d_]+|\S", unicodedata.normalize("NFC", text)):
+        if tok.isalpha() and tok[0].isupper() and tok[1:].islower() and tok.lower() not in INSTITUTION:
+            cur.append(tok)
+        else:
+            if len(cur) >= 2:
+                runs.append(cur)
+            cur = []
+    if len(cur) >= 2:
+        runs.append(cur)
+    return runs
+
+
+def is_personal_query(text: str) -> tuple[bool, str]:
+    """Câu hỏi thông tin cá nhân của một người cụ thể: (họ tên hoặc mã sinh viên) + từ khóa điểm/kết quả/thôi học/cảnh báo/học phí…
+    hoặc "điểm của tôi/em/mình" (hệ thống không biết người hỏi là ai). Trả (đúng/sai, lý do)."""
+    t = unicodedata.normalize("NFC", text)
+    if STRONG_PERSONAL_SELF.search(t):
+        return True, "ngôi thứ nhất + điểm/kết quả cá nhân"
+    if not PERSONAL_KW.search(t):
+        return False, ""
+    if ID_RE.search(t):
+        return True, "mã sinh viên + từ khóa cá nhân"
+    if _name_tokens(t):
+        return True, "họ tên + từ khóa cá nhân"
+    return False, ""
+
+
+# ------------------------------------------------------------------------------------------------ đa phiên bản theo khóa
+def _norm_title(t: str | None) -> str:
+    t = unicodedata.normalize("NFC", t or "").lower()
+    t = re.sub(r"\d+", " ", t)
+    t = re.sub(r"[^\w\s]|_", " ", t)
+    return re.sub(r"\s+", " ", t).strip()
+
+
+def detect_versions(chunks: list[dict]) -> list[dict]:
+    """chunks: payload các chunk đầu (có doc_id, title, khoa_tu, khoa_den, status). Có nhiều phiên bản của CÙNG một văn bản khi
+    >= 2 (khoa_tu, khoa_den) khác nhau thuộc cùng tiêu đề (đã bỏ số) nhưng khác doc_id. Trả [{khoa_tu, khoa_den, doc_ids, title}] hoặc []."""
+    groups: dict[str, dict[tuple, set]] = {}
+    titles: dict[str, str] = {}
+    for c in chunks:
+        k = _norm_title(c.get("title"))
+        if not k:
+            continue
+        groups.setdefault(k, {}).setdefault((c.get("khoa_tu"), c.get("khoa_den")), set()).add(c["doc_id"])
+        titles.setdefault(k, c.get("title"))
+    best: list[dict] = []
+    for k, vers in groups.items():
+        docs = set().union(*vers.values())
+        if len(vers) >= 2 and len(docs) >= 2:
+            cand = [{"khoa_tu": a, "khoa_den": b, "doc_ids": sorted(d), "title": titles[k]} for (a, b), d in vers.items()]
+            if len(cand) > len(best):
+                best = cand
+    return sorted(best, key=lambda v: v["khoa_tu"] if v["khoa_tu"] is not None else -1)  # bản "khóa trở về trước" (khoa_tu null) đứng đầu
+
+
+# ------------------------------------------------------------------------------------------------ trích dẫn
+CITE_RE = re.compile(r"\[(\d+(?:\s*[,;]\s*\d+)*)\]")
+SOURCES_RE = re.compile(r"(?im)^\s*(?:\*\*)?\s*nguồn\s*(?:\*\*)?\s*:?.*$")
+
+
+def split_sources(text: str) -> tuple[str, str]:
+    """Tách (phần nội dung, mục "Nguồn" ở cuối nếu có)."""
+    m = SOURCES_RE.search(text)
+    return (text[:m.start()], text[m.start():]) if m else (text, "")
+
+
+def extract_citations(text: str) -> list[int]:
+    out: list[int] = []
+    for m in CITE_RE.finditer(text):
+        out += [int(x) for x in re.findall(r"\d+", m.group(1))]
+    return out
+
+
+def check_citations(text: str, n_context: int) -> dict:
+    """Mọi [k] phải có k trong 1..n_context; phải có >= 1 trích dẫn. Chỉ xét phần nội dung (trước mục Nguồn) để tìm trích dẫn hợp lệ,
+    nhưng trích dẫn sai ở mục Nguồn cũng bị tính là lỗi."""
+    body, src = split_sources(text)
+    cited = extract_citations(text)
+    invalid = sorted({k for k in cited if not (1 <= k <= n_context)})
+    in_body = [k for k in extract_citations(body) if 1 <= k <= n_context]
+    return {"ok": bool(in_body) and not invalid, "cited": sorted(set(cited)), "invalid": invalid, "missing": not in_body, "has_sources_section": bool(src)}
+
+
+# ------------------------------------------------------------------------------------------------ số liệu
+NUM_RE = re.compile(r"(?<![\w.])\d+(?:[.,]\d+)*(?![\w])")
+CODE_RE = re.compile(r"(?<![A-Za-z0-9])[A-ZĐ]{2,4}\s?\d{2,4}(?![A-Za-z0-9])")
+
+
+def norm_number(tok: str) -> str:
+    """4,0 = 4.0 = 4; 650.000 = 650000 (dấu chấm ngăn cách nghìn)."""
+    if re.fullmatch(r"\d{1,3}(?:\.\d{3})+", tok):
+        tok = tok.replace(".", "")
+    else:
+        tok = tok.replace(",", ".")
+    try:
+        d = Decimal(tok)
+    except InvalidOperation:
+        return tok
+    s = format(d.normalize(), "f")
+    return s
+
+
+def _strip_markers(text: str) -> str:
+    text = CITE_RE.sub(" ", text)
+    return re.sub(r"(?m)^\s*(?:[-*•]\s*)?\(?\d{1,2}[.)]\s+", " ", text)  # số thứ tự đầu dòng "1. ", "2) "
+
+
+def extract_numbers(text: str) -> set[str]:
+    return {norm_number(m.group(0)) for m in NUM_RE.finditer(_strip_markers(text))}
+
+
+def extract_codes(text: str) -> set[str]:
+    return {re.sub(r"\s", "", m.group(0)).upper() for m in CODE_RE.finditer(text) if re.search(r"\d", m.group(0))}
+
+
+def unsupported_values(answer: str, context_text: str, question: str = "") -> dict:
+    """Số / mã học phần trong câu trả lời (không tính mục Nguồn và các [k]) mà KHÔNG có trong context (hoặc câu hỏi). Số trong câu hỏi
+    được coi là có căn cứ (người dùng tự nêu). Trả {numbers: [...], codes: [...]}."""
+    body, _ = split_sources(answer)
+    ok_nums = extract_numbers(context_text) | extract_numbers(question)
+    ok_codes = extract_codes(context_text) | extract_codes(question)
+    bad_n = sorted(n for n in extract_numbers(body) if n not in ok_nums)
+    bad_c = sorted(c for c in extract_codes(body) if c not in ok_codes)
+    return {"numbers": bad_n, "codes": bad_c}
+
+
+def drop_unsupported_sentences(answer: str, bad: dict) -> tuple[str, int]:
+    """Bỏ các câu/dòng trong phần nội dung chứa số hoặc mã không có căn cứ. Trả (văn bản mới, số câu đã bỏ). Mục Nguồn giữ nguyên."""
+    body, src = split_sources(answer)
+    bad_n, bad_c = set(bad.get("numbers", [])), set(bad.get("codes", []))
+    dropped = 0
+    out_lines = []
+    for line in body.split("\n"):
+        parts = re.split(r"(?<=[.!?;])\s+", line) if len(line) > 160 else [line]
+        keep = []
+        for p in parts:
+            hit = (extract_numbers(p) & bad_n) or (extract_codes(p) & bad_c)
+            if hit:
+                dropped += 1
+            else:
+                keep.append(p)
+        if keep:
+            out_lines.append(" ".join(keep) if len(parts) > 1 else keep[0])
+        elif not line.strip():
+            out_lines.append(line)
+    text = "\n".join(out_lines).strip()
+    return (text + ("\n\n" + src.strip() if src.strip() else "")).strip(), dropped

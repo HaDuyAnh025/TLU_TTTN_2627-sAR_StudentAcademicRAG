@@ -1,0 +1,269 @@
+"""Test tầng sinh câu trả lời: không gọi mạng (retriever giả, LLM giả)."""
+from __future__ import annotations
+
+import pytest
+
+from rag.generation import guardrails as G
+from rag.generation import prompts as P
+from rag.generation.llm import LLMResult, cost_usd
+from rag.pipeline import Pipeline
+from rag.retrieval.query_parser import parse_query
+from rag.retrieval.retriever import RetrievalResult
+
+
+# ------------------------------------------------------------------------------------------------ dữ liệu giả
+def chunk(cid, doc, title, text, khoa_tu=None, khoa_den=None, score=0.0328):
+    return {"chunk_id": cid, "final_score": score, "payload": {
+        "chunk_id": cid, "doc_id": doc, "title": title, "khoa_tu": khoa_tu, "khoa_den": khoa_den, "embed_text": f"[{title}] {text}", "content": text,
+        "page_start": 1, "page_end": 2, "source_url": f"http://x/{doc}"}}
+
+
+def make_result(query, chunks, ctx=None, rrf=0.0328, rerank_logit=None, mode="hybrid"):
+    items = [{"id": c["chunk_id"], "parent": False, "children": [c["chunk_id"]], "text": c["payload"]["embed_text"], "tokens": 20,
+              "truncated": False, "citation": {"breadcrumb": c["payload"]["title"], "doc_id": c["payload"]["doc_id"], "page_start": 1,
+                                               "page_end": 2, "source_url": c["payload"]["source_url"]}} for c in chunks]
+    return RetrievalResult(query=query, config="c2", mode=mode, parsed_query=parse_query(query, ctx), filters={}, candidates={"rrf": [{"score": rrf}]},
+                           final=chunks, context={"items": items, "tokens": 20 * len(items), "budget": 1500, "sources": []},
+                           max_rerank_logit=rerank_logit, max_rerank_score=None, timings={"dense": 0.01})
+
+
+class FakeRetriever:
+    def __init__(self, chunks, **kw):
+        self.chunks, self.kw, self.calls = chunks, kw, []
+
+    def retrieve(self, query, config, mode, user_ctx=None):
+        self.calls.append((query, config, mode, user_ctx))
+        return make_result(query, self.chunks, user_ctx, **self.kw)
+
+
+class FakeLLM:
+    def __init__(self, *texts):
+        self.texts, self.calls = list(texts), []
+
+    def chat(self, messages, prompt_version=None):
+        self.calls.append(messages)
+        t = self.texts.pop(0) if len(self.texts) > 1 else self.texts[0]
+        return LLMResult(t, 100, 40, 0.5, "stop")
+
+
+def cfg(**over):
+    c = {"model": "m", "temperature": 0, "max_output_tokens": 600, "price_per_1m_tokens": {"input": None, "output": None},
+         "prompt_version": "v1", "retrieval": {"config": "c2", "mode": "hybrid"}, "refusal": {"min_hybrid_score": None, "min_rerank_logit": None},
+         "multi_version": "ask_clarify", "max_regenerations": 1,
+         "personal_info": {"enabled": True, "message": "KHÔNG TRA CỨU CÁ NHÂN"},
+         "contacts": [{"keywords": ["học phí"], "department": "Phòng Tài chính - Kế toán"}], "default_contact": "Phòng Đào tạo"}
+    c.update(over)
+    return c
+
+
+ONE = [chunk("a::1", "d1", "QUY ĐỊNH Học phí học lại", "Học phí học lại là 650.000 đồng mỗi tín chỉ. Mức điểm cần đạt là 4,0.")]
+GOOD = "- Học phí học lại là 650.000 đồng mỗi tín chỉ [1].\n- Điểm cần đạt là 4.0 [1].\n\nNguồn:\n[1] QUY ĐỊNH Học phí học lại, trang 1-2"
+
+
+def pipe(chunks=ONE, llm=None, retr_kw=None, **over):
+    return Pipeline(cfg(**over), FakeRetriever(chunks, **(retr_kw or {})), llm or FakeLLM(GOOD))
+
+
+# ------------------------------------------------------------------------------------------------ chặn câu hỏi cá nhân
+@pytest.mark.parametrize("q", [
+    "Điểm tổng kết học kỳ I của sinh viên Nguyễn Văn An là bao nhiêu?",
+    "Nguyễn Thị Hoa có bị cảnh báo học vụ không?",
+    "Học phí của bạn Trần Minh Quân còn nợ bao nhiêu?",
+    "Cho mình xem bảng điểm của mã sinh viên 2021603456",
+    "Điểm của tôi học kỳ này là bao nhiêu?",
+    "Kết quả học tập của em có bị thôi học không",
+])
+def test_personal_query_blocked(q):
+    ok, why = G.is_personal_query(q)
+    assert ok and why
+
+
+@pytest.mark.parametrize("q", [
+    "Điều kiện để bị buộc thôi học là gì?",
+    "Học phí học lại khóa 38 là bao nhiêu?",
+    "Học phần AE321 bao nhiêu tín chỉ?",
+    "Lịch thi học kỳ I năm học 2025 - 2026",
+    "Quy định của Trường Đại học Thăng Long về cảnh báo học vụ",
+    "HỌC PHÍ KHÓA 38 LÀ BAO NHIÊU",
+    "Sinh viên Khoa Công nghệ thông tin được miễn giảm học phí không?",
+])
+def test_normal_query_not_blocked(q):
+    assert G.is_personal_query(q)[0] is False
+
+
+def test_pipeline_blocks_personal_without_retrieval_or_llm():
+    p = pipe()
+    r = p.answer("Điểm tổng kết của sinh viên Nguyễn Văn An là bao nhiêu?")
+    assert r.behavior == "refuse" and r.reason == "personal_info" and r.answer == "KHÔNG TRA CỨU CÁ NHÂN"
+    assert p.retriever.calls == [] and p.llm.calls == [] and r.usage["calls"] == 0
+
+
+# ------------------------------------------------------------------------------------------------ từ chối dưới ngưỡng
+def test_refuse_below_hybrid_threshold_with_contact():
+    p = pipe(refusal={"min_hybrid_score": 0.05, "min_rerank_logit": None})
+    r = p.answer("Học phí học lại là bao nhiêu?")
+    assert r.behavior == "refuse" and r.reason == "low_score" and "Phòng Tài chính - Kế toán" in r.answer
+    assert p.llm.calls == []
+
+
+def test_refuse_below_rerank_logit_and_threshold_null_means_off():
+    p = pipe(retr_kw={"rerank_logit": -3.0, "mode": "hybrid_rerank"}, refusal={"min_hybrid_score": None, "min_rerank_logit": 0.0})
+    assert p.answer("Câu hỏi bất kỳ?").reason == "low_score"
+    p2 = pipe(retr_kw={"rerank_logit": -3.0, "mode": "hybrid_rerank"})  # ngưỡng null: không từ chối theo điểm
+    assert p2.answer("Học phí học lại là bao nhiêu?").behavior == "answer"
+
+
+def test_refuse_when_no_results():
+    p = pipe(chunks=[])
+    r = p.answer("Học phí là bao nhiêu?")
+    assert r.behavior == "refuse" and r.reason == "no_results" and p.llm.calls == []
+
+
+# ------------------------------------------------------------------------------------------------ đa phiên bản theo khóa
+VERS = [chunk("a::1", "d1", "QUYẾT ĐỊNH Ban hành Quy chế đào tạo", "Điều 10. Tối đa 25 tín chỉ.", None, 37),
+        chunk("b::1", "d2", "QUYẾT ĐỊNH Ban hành Quy chế đào tạo", "Điều 9. Tối đa 24 tín chỉ.", 38, 38),
+        chunk("c::1", "d3", "QUYẾT ĐỊNH Ban hành Quy chế đào tạo", "Điều 10. Tối đa 22 tín chỉ.", 39, 99)]
+
+
+def test_detect_versions():
+    v = G.detect_versions([c["payload"] for c in VERS])
+    assert [(x["khoa_tu"], x["khoa_den"]) for x in v] == [(None, 37), (38, 38), (39, 99)]
+    assert G.detect_versions([c["payload"] for c in ONE]) == []
+    same = [chunk("x::1", "d1", "T", "a", 38, 38), chunk("y::1", "d1", "T", "b", 38, 38)]  # cùng văn bản, cùng khóa
+    assert G.detect_versions([c["payload"] for c in same]) == []
+    # tiêu đề khác nhau chỉ ở số khóa vẫn là các phiên bản
+    ver = [chunk("x::1", "d1", "Mức thu học phí Khoá 38", "a", 38, 38), chunk("y::1", "d2", "Mức thu học phí Khoá 39", "b", 39, 39)]
+    assert len(G.detect_versions([c["payload"] for c in ver])) == 2
+
+
+def test_multi_version_without_khoa_asks_back_default():
+    p = pipe(chunks=VERS)
+    r = p.answer("Sinh viên được đăng ký tối đa bao nhiêu tín chỉ?")
+    assert r.behavior == "ask_clarify" and r.reason == "need_khoa" and "khóa nào" in r.answer
+    assert r.followup["options"] == ["khóa 37 trở về trước", "khóa 38", "khóa 39 trở đi"] and p.llm.calls == []
+
+
+def test_multi_version_not_triggered_when_khoa_known():
+    for q, ctx in (("Tối đa bao nhiêu tín chỉ khóa 38?", None), ("Tối đa bao nhiêu tín chỉ?", {"khoa": 38})):
+        p = pipe(chunks=VERS, llm=FakeLLM("Tối đa 24 tín chỉ [2].\nNguồn: [2] Quy chế"))
+        r = p.answer(q, ctx)
+        assert r.behavior == "answer" and len(p.llm.calls) == 1
+
+
+def test_multi_version_config_answers_per_version():
+    ans = "- Khóa 37 trở về trước: 25 tín chỉ [1].\n- Khóa 38: 24 tín chỉ [2].\n- Khóa 39 trở đi: 22 tín chỉ [3].\nNguồn:\n[1] a\n[2] b\n[3] c"
+    p = pipe(chunks=VERS, llm=FakeLLM(ans), multi_version="multi_version")
+    r = p.answer("Sinh viên được đăng ký tối đa bao nhiêu tín chỉ?")
+    assert r.behavior == "multi_version" and r.checks["citations"]["ok"]
+    user = p.llm.calls[0][1]["content"]
+    assert "NHIỀU PHIÊN BẢN" in user and "Phạm vi áp dụng: khóa 38" in user and "Phạm vi áp dụng: khóa 39 trở đi" in user
+
+
+# ------------------------------------------------------------------------------------------------ trích dẫn
+def test_check_citations():
+    assert G.check_citations("Ý một [1]. Ý hai [2].", 2)["ok"]
+    assert G.check_citations("Ý một [1, 2].", 2)["ok"]
+    c = G.check_citations("Ý một [1]. Ý hai [5].", 2)
+    assert not c["ok"] and c["invalid"] == [5]
+    c = G.check_citations("Không có trích dẫn nào.", 2)
+    assert not c["ok"] and c["missing"]
+    assert not G.check_citations("Ý một.\nNguồn:\n[1] Văn bản", 2)["ok"]  # trích dẫn chỉ ở mục Nguồn: nội dung chưa dẫn nguồn
+
+
+def test_regenerate_once_then_pass_on_bad_citation():
+    llm = FakeLLM("Học phí là 650.000 đồng [9].", GOOD)
+    p = pipe(llm=llm)
+    r = p.answer("Học phí học lại?")
+    assert r.behavior == "answer" and r.checks["regenerations"] == 1 and len(llm.calls) == 2
+    assert "không hợp lệ" in llm.calls[1][-1]["content"] and llm.calls[1][-2]["role"] == "assistant"
+    assert r.usage["calls"] == 2 and r.usage["input_tokens"] == 200
+
+
+def test_citation_still_bad_after_one_regeneration_gives_uncertain_with_sources():
+    llm = FakeLLM("Học phí là 650.000 đồng.", "Vẫn không trích dẫn 650.000 đồng.")
+    p = pipe(llm=llm)
+    r = p.answer("Học phí học lại?")
+    assert r.behavior == "refuse" and r.reason == "citation_failed" and len(llm.calls) == 2  # tối đa 1 lần sinh lại
+    assert "chưa chắc chắn" in r.answer and "[1]" in r.answer and r.citations[1]["doc_id"] == "d1"
+
+
+def test_model_says_not_found_is_refusal_not_check_failure():
+    llm = FakeLLM("Mình không tìm thấy thông tin này trong các văn bản được cung cấp.")
+    r = pipe(llm=llm).answer("Học phí học lại?")
+    assert r.behavior == "refuse" and r.reason == "not_in_context" and len(llm.calls) == 1
+
+
+# ------------------------------------------------------------------------------------------------ số liệu
+def test_number_normalization():
+    assert G.norm_number("4,0") == G.norm_number("4.0") == "4"
+    assert G.norm_number("650.000") == G.norm_number("650000") == "650000"
+    assert G.norm_number("2,5") == "2.5"
+    ctx = "Mức 650.000 đồng, điểm 4,0, AE321 có 3 tín chỉ, hạn 22/11/2024."
+    assert G.unsupported_values("650000 đồng, điểm 4.0, AE321 3 tín chỉ, ngày 22/11/2024 [1]", ctx) == {"numbers": [], "codes": []}
+    bad = G.unsupported_values("Học phí 700.000 đồng, mã AE999, điểm 4,5 [1]", ctx)
+    assert bad["numbers"] == ["4.5", "700000"] and bad["codes"] == ["AE999"]
+    assert G.unsupported_values("Khóa 38 có 3 tín chỉ [1]", ctx, question="Khóa 38?")["numbers"] == []  # số người dùng tự nêu
+    assert G.unsupported_values("Có 3 tín chỉ [2].\nNguồn:\n[2] Văn bản, trang 17", ctx)["numbers"] == []  # trang trong mục Nguồn không tính
+
+
+def test_unsupported_number_regenerates_once_then_ok():
+    llm = FakeLLM("- Học phí học lại là 700.000 đồng [1].", GOOD)
+    r = pipe(llm=llm).answer("Học phí học lại?")
+    assert r.behavior == "answer" and r.checks["regenerations"] == 1 and r.checks["numbers"]["unsupported_numbers"] == []
+    assert "700000" in llm.calls[1][-1]["content"]
+
+
+def test_unsupported_number_still_present_drops_sentence_with_note():
+    bad = "- Học phí học lại là 700.000 đồng [1].\n- Điểm cần đạt là 4,0 [1].\nNguồn:\n[1] QUY ĐỊNH Học phí học lại, trang 1-2"
+    llm = FakeLLM(bad)
+    r = pipe(llm=llm).answer("Học phí học lại?")
+    assert len(llm.calls) == 2 and r.behavior == "answer"
+    assert "700.000" not in r.answer and "4,0" in r.answer and P.NOTE_DROPPED in r.answer and "Nguồn:" in r.answer
+    assert r.checks["numbers"]["dropped_sentences"] == 1 and r.checks["numbers"]["unsupported_numbers"] == ["700000"]
+
+
+def test_drop_sentences_unit():
+    text, n = G.drop_unsupported_sentences("Ý một có 99 [1].\nÝ hai có 4 [1].\nNguồn:\n[1] x, trang 99", {"numbers": ["99"], "codes": []})
+    assert n == 1 and "99 [1]" not in text.split("Nguồn:")[0] and "Ý hai" in text and "trang 99" in text
+
+
+# ------------------------------------------------------------------------------------------------ prompt, usage, dry-run
+def test_prompt_version_and_sha_recorded():
+    r = pipe().answer("Học phí học lại?")
+    assert r.prompt_version == "v1" and r.prompt_sha256 == P.prompt_sha256("v1") and len(r.prompt_sha256) == 64
+    assert P.prompt_sha256("v1") == P.prompt_sha256("v1")
+    with pytest.raises(KeyError):
+        P.get_prompt("v999")
+    sys_msg = P.get_prompt("v1")["system"]
+    for must in ("chỉ trả lời dựa trên", "[k]", "Nguồn", "không tìm thấy", "Giữ nguyên số liệu", "khóa / bậc / ngành"):
+        assert must.lower() in sys_msg.lower()
+
+
+def test_context_numbered_and_scope_in_prompt():
+    llm = FakeLLM(GOOD)
+    pipe(llm=llm).answer("Học phí học lại?", {"khoa": 38, "bac_dao_tao": "dai_hoc"})
+    user = llm.calls[0][1]["content"]
+    assert "[1] (Phạm vi áp dụng: mọi khóa)" in user and "khóa 38, bậc dai_hoc" in user
+
+
+def test_cost_only_when_price_filled():
+    assert cost_usd({"price_per_1m_tokens": {"input": None, "output": None}}, 1000, 500) is None
+    assert cost_usd({"price_per_1m_tokens": {"input": 0.15, "output": 0.6}}, 1_000_000, 1_000_000) == pytest.approx(0.75)
+    r = pipe(price_per_1m_tokens={"input": 0.15, "output": 0.6}).answer("Học phí học lại?")
+    assert r.usage["cost_usd"] == pytest.approx(100 / 1e6 * 0.15 + 40 / 1e6 * 0.6)
+    assert pipe().answer("Học phí học lại?").usage["cost_usd"] is None
+
+
+def test_estimate_does_not_call_llm():
+    p = pipe()
+    rows = p.estimate(["Học phí học lại?", "Điểm của sinh viên Nguyễn Văn An là bao nhiêu?"])
+    assert p.llm.calls == [] and rows[0]["calls"] == 1 and rows[0]["input_tokens"] > 50 and rows[1]["calls"] == 0
+    p2 = pipe(chunks=VERS)
+    assert p2.estimate(["Tối đa bao nhiêu tín chỉ?"])[0]["calls"] == 0  # sẽ hỏi lại khóa, không tốn LLM
+
+
+def test_answer_result_to_dict_has_no_full_text():
+    d = pipe().answer("Học phí học lại?").to_dict()
+    assert set(d) >= {"answer", "behavior", "citations", "checks", "retrieval", "usage", "timings", "prompt_version", "prompt_sha256"}
+    flat = str(d)
+    assert "embed_text" not in flat and list(d["citations"]) == ["1"] and len(d["citations"]["1"]["excerpt"]) <= 401

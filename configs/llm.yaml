@@ -1,0 +1,39 @@
+# Tầng sinh câu trả lời (src/rag/generation, src/rag/pipeline.py). Chỉnh ở đây, không sửa code.
+model: gpt-4o-mini            # theo stack đã chốt; đổi được
+temperature: 0
+max_output_tokens: 600
+price_per_1m_tokens: {input: null, output: null}   # TỰ ĐIỀN (USD / 1 triệu token); null thì chỉ báo token, không quy ra tiền
+prompt_version: v1
+usage_log: data/processed/llm_usage.jsonl
+
+# Retrieval cho tầng trả lời. Cấu hình cuối (rerank, ngưỡng) sẽ chốt từ kết quả chấm trên tập dev.
+retrieval: {config: c2, mode: hybrid}   # mode: dense | bm25 | hybrid | hybrid_rerank | hybrid_rerank_fused
+
+# Từ chối khi điểm retrieval thấp. null = CHƯA bật kiểm tra đó (chờ đường cong trên dev).
+refusal:
+  min_hybrid_score: null      # so với điểm RRF của chunk đầu (mode hybrid; thang 0–2/(rrf_k+1) ≈ 0,033)
+  min_rerank_logit: null      # so với max_rerank_logit (chỉ có ở mode có rerank)
+
+# Nhiều phiên bản của cùng một văn bản (khác khoa_tu/khoa_den) mà câu hỏi và user_ctx không có khóa:
+#   ask_clarify   = hỏi lại "Bạn là sinh viên khóa nào?" (mặc định, KHÔNG đoán)
+#   multi_version = trả lời tách theo từng phiên bản, ghi rõ áp dụng cho khóa nào
+multi_version: ask_clarify
+
+# Hậu kiểm: số lần sinh lại tối đa khi trích dẫn hoặc số liệu không đạt
+max_regenerations: 1
+
+# Chặn câu hỏi thông tin cá nhân của một người cụ thể (không gọi LLM)
+personal_info:
+  enabled: true
+  message: >-
+    Mình không thể tra cứu thông tin cá nhân của từng sinh viên (điểm, kết quả học tập, học phí, cảnh báo học vụ, thôi học…).
+    Bạn vui lòng đăng nhập cổng thông tin sinh viên của Trường để xem thông tin của mình, hoặc liên hệ Phòng Đào tạo để được hỗ trợ.
+
+# Gợi ý phòng ban khi từ chối vì không tìm thấy (khớp từ khóa trong câu hỏi, từ trên xuống; tên phòng lấy từ văn bản trong kho dữ liệu)
+contacts:
+  - {keywords: ["học phí", "miễn giảm", "công nợ", "hoàn phí"], department: "Phòng Tài chính - Kế toán"}
+  - {keywords: ["sau đại học", "thạc sĩ", "cao học", "tiến sĩ", "nghiên cứu sinh"], department: "Phòng Sau đại học"}
+  - {keywords: ["rèn luyện", "học bổng", "ký túc", "công tác sinh viên"], department: "Phòng Công tác chính trị - Sinh viên"}
+  - {keywords: ["nhận đơn", "hồ sơ", "giấy xác nhận", "thủ tục"], department: "Phòng Tiếp sinh viên"}
+  - {keywords: ["đăng ký học", "học phần", "lịch thi", "thi", "tốt nghiệp", "chuyển ngành", "quy chế", "tín chỉ", "chương trình đào tạo"], department: "Phòng Đào tạo"}
+default_contact: "Phòng Đào tạo hoặc Phòng Tiếp sinh viên"
