@@ -109,7 +109,7 @@ Các tham số (kích thước chunk, mô hình embedding, top_k, reranker, LLM�
 ## Trả lời có trích dẫn: CLI, API và giao diện demo
 
 Điều kiện: Qdrant đang chạy (`docker compose -f deploy/qdrant/docker-compose.yml up -d`), đã index bộ chunk đúng với `FROZEN.md`, và `OPENAI_API_KEY` trong `.env`.
-Cần thêm gói `fastapi` và `uvicorn` (chưa có trong `requirements.txt`).
+Cần `fastapi` và `uvicorn` (đã có trong `requirements.txt`).
 
 ```powershell
 # Ước tính token/chi phí cho bộ 10 câu thử (KHÔNG gọi LLM); thêm --yes để chạy thật
