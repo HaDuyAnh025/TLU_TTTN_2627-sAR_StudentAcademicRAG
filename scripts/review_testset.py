@@ -19,11 +19,21 @@ def main() -> None:
     ap.add_argument("--file", help="questions.jsonl (mặc định data/eval/questions.jsonl)")
     ap.add_argument("--port", type=int, default=8770)
     ap.add_argument("--no-browser", action="store_true")
+    ap.add_argument("--import-suggestions", metavar="FILE", help="nhập đề xuất từ .xlsx/.csv (cột id, de_xuat, cau_hoi_moi, dap_an_moi, expected_behavior_moi, user_ctx_khoa_moi, ly_do) rồi thoát; KHÔNG đổi trạng thái duyệt")
+    ap.add_argument("--source", default="", help="tên nguồn đề xuất, ví dụ chatbot (bắt buộc khi nhập); nguồn chứa 'ghi_de' ghi đè nguồn khác")
     a = ap.parse_args()
     k, n = (int(x) for x in a.shard.split("/"))
     if not (1 <= k <= n):
         raise SystemExit("--shard phải dạng K/N với 1 <= K <= N")
     store = U.default_store(a.reviewer, (k, n), Path(a.file) if a.file else None)
+    if a.import_suggestions:
+        if not a.source:
+            raise SystemExit("Thiếu --source")
+        r = store.import_suggestions(Path(a.import_suggestions), a.source)
+        print(f"Đã nhập {r['imported']}/{r['rows']} đề xuất từ {a.import_suggestions} (nguồn {a.source}); thay thế đề xuất cũ: {r['replaced']}; giữ đề xuất ghi đè: {r['kept_override']}")
+        for e in r["errors"]:
+            print(f"  LỖI dòng {e['dong']} id={e['id']}: {e['loi']}")
+        return
     U.serve(store, a.port, not a.no_browser)
 
 

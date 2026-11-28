@@ -35,6 +35,57 @@ def slug(s: str) -> str:
     return re.sub(r"[^a-zA-Z0-9]+", "", s).lower() or "nguoi"
 
 
+ACTION_MAP = {"chấp nhận": "accept", "chap nhan": "accept", "accept": "accept", "sửa": "edit", "sua": "edit", "edit": "edit", "loại": "reject", "loai": "reject",
+              "reject": "reject", "không chắc": "unsure", "khong chac": "unsure", "unsure": "unsure"}
+ACTION_COLS = ("de_xuat", "de_xuat_cuoi", "de_xuat_chatbot")
+KEEP = {"", "(giữ nguyên)", "giữ nguyên", "-", "none", "nan"}
+
+
+def read_table(path: Path) -> list[dict]:
+    """Đọc .csv (UTF-8, có/không BOM) hoặc .xlsx (sheet đầu) thành list dict theo tiêu đề cột."""
+    import csv
+    if path.suffix.lower() == ".csv":
+        with path.open(encoding="utf-8-sig", newline="") as f:
+            return [{k.strip(): (v or "") for k, v in r.items() if k} for r in csv.DictReader(f)]
+    from openpyxl import load_workbook
+    ws = load_workbook(path, read_only=True, data_only=True).worksheets[0]
+    it = ws.iter_rows(values_only=True)
+    head = [str(c).strip() if c is not None else "" for c in next(it)]
+    return [{h: ("" if c is None else str(c)) for h, c in zip(head, row) if h} for row in it if any(c is not None for c in row)]
+
+
+def parse_suggestion(row: dict, source: str) -> dict:
+    col = next((c for c in ACTION_COLS if (row.get(c) or "").strip()), None)
+    act = (row.get(col) or "").strip().lower() if col else ""
+    sg = {"source": source, "time": T.now(), "ly_do": (row.get("ly_do") or row.get("ly_do_ghi_de") or "").strip()}
+    if act:
+        if act not in ACTION_MAP:
+            raise ValueError(f"đề xuất không hợp lệ: '{row.get(col)}'")
+        sg["action"] = ACTION_MAP[act]
+    else:
+        sg["action"] = "edit"          # chỉ có trường *_moi: coi là Sửa
+    for k in ("cau_hoi_moi", "dap_an_moi"):
+        v = (row.get(k) or "").strip()
+        sg[k] = "" if v.lower() in KEEP else v
+    eb = (row.get("expected_behavior_moi") or "").strip()
+    if eb.lower() in KEEP:
+        eb = ""
+    if eb and eb not in T.BEHAVIORS:
+        raise ValueError(f"expected_behavior_moi không hợp lệ: '{eb}'")
+    sg["expected_behavior_moi"] = eb
+    kh = (row.get("user_ctx_khoa_moi") or "").strip()
+    if kh.lower() in KEEP:
+        sg["user_ctx_khoa_moi"] = None
+    else:
+        try:
+            sg["user_ctx_khoa_moi"] = int(float(kh))
+        except ValueError:
+            raise ValueError(f"user_ctx_khoa_moi không phải số: '{kh}'") from None
+    if not col and not any(sg[k] for k in ("cau_hoi_moi", "dap_an_moi", "expected_behavior_moi")) and sg["user_ctx_khoa_moi"] is None:
+        raise ValueError("dòng trống: không có đề xuất và không có trường *_moi")
+    return sg
+
+
 class Store:
     def __init__(self, qpath: Path, log_path: Path, ui_dir: Path, docs_dir: Path | None = None, reviewer: str = "", shard: tuple[int, int] = (1, 1),
                  retriever_factory=None, doc_meta: dict | None = None) -> None:
@@ -101,7 +152,7 @@ class Store:
                 if status not in ("pending", "all") and st != status:
                     continue
                 out.append({"id": r["id"], "question": r["question"][:90], "status": st, "doc_type": r["doc_type"], "type": r["type"],
-                            "flags": r.get("flags", []), "created_by": r["created_by"]})
+                            "flags": r.get("flags", []), "created_by": r["created_by"], "de_xuat": bool(r.get("suggestion"))})
             return out
 
     def progress(self) -> dict:
@@ -191,9 +242,14 @@ class Store:
         if "expected_behavior" in p and p["expected_behavior"] != r["expected_behavior"]:
             if p["expected_behavior"] not in T.BEHAVIORS:
                 raise ValueError("expected_behavior không hợp lệ")
+            was = r["expected_behavior"]
             r["expected_behavior"] = p["expected_behavior"]
             r["in_scope"] = p["expected_behavior"] != "refuse"
             changed.append("expected_behavior")
+            if p["expected_behavior"] == "answer" and was == "ask_clarify_or_multi_version" and len({e["doc_id"] for e in r.get("expected") or []}) > 1:
+                r["expected_match"] = "any"   # span của BẤT KỲ phiên bản nào cũng tính là trúng (bộ chấm)
+            elif p["expected_behavior"] != "answer":
+                r.pop("expected_match", None)
         if changed and r.get("expected"):
             r["lexical_overlap"] = T.recompute_overlap(r, self.docs_dir)
         return changed
@@ -233,6 +289,68 @@ class Store:
             self.save()
             self._log({"reviewer": reviewer, "id": qid, "action": action, "status": status, "changed": changed, "note": note})
             return {"ok": True, "status": status, "changed": changed}
+
+    # ---------------------------------------------------------- đề xuất nhập từ file (chatbot / người duyệt khác)
+    def import_suggestions(self, path: Path, source: str) -> dict:
+        """Nhập đề xuất từ .xlsx/.csv vào trường `suggestion` của câu. KHÔNG đổi review.status và KHÔNG đổi nội dung câu:
+        chỉ khi người duyệt bấm "Xác nhận đề xuất" trong UI mới áp dụng. Nhập sau ghi đè nhập trước (cùng id), trừ khi đề xuất cũ là
+        'ghi đè' (nguồn có "ghi_de" hoặc cột ghi_de có giá trị) và đề xuất mới thì không."""
+        rows = read_table(Path(path))
+        override_src = "ghi_de" in source.lower()
+        out = {"file": str(path), "source": source, "rows": len(rows), "imported": 0, "replaced": 0, "kept_override": 0, "errors": []}
+        with self.lock:
+            self._fresh()
+            for i, row in enumerate(rows, 2):
+                qid = (row.get("id") or "").strip()
+                try:
+                    sug = parse_suggestion(row, source)
+                    r = self.by_id(qid)
+                except KeyError:
+                    out["errors"].append({"id": qid, "dong": i, "loi": "không có id này trong questions.jsonl"})
+                    continue
+                except ValueError as e:
+                    out["errors"].append({"id": qid, "dong": i, "loi": str(e)})
+                    continue
+                sug["override"] = override_src or bool((row.get("ghi_de") or "").strip())
+                old = r.get("suggestion")
+                if old and old.get("override") and not sug["override"]:
+                    out["kept_override"] += 1
+                    continue
+                if old:
+                    out["replaced"] += 1
+                r["suggestion"] = sug
+                out["imported"] += 1
+            if out["imported"]:
+                self.save()
+            self._log({"reviewer": self.reviewer, "action": "import_suggestions", "file": Path(path).name, "source": source, "imported": out["imported"],
+                       "errors": len(out["errors"])})
+        return out
+
+    def apply_suggestion(self, qid: str, reviewer: str, note: str = "") -> dict:
+        """"Xác nhận đề xuất": áp dụng đề xuất của câu (sửa câu hỏi/đáp án/hành vi/khóa, rồi chấp nhận/sửa/loại/không chắc)."""
+        with self.lock:
+            self._fresh()
+            r = self.by_id(qid)
+            sg = r.get("suggestion")
+            if not sg:
+                raise ValueError("câu này không có đề xuất")
+            p: dict = {"note": note or f"đề xuất {sg['source']}: {sg.get('ly_do', '')}"[:300]}
+            if sg.get("cau_hoi_moi"):
+                p["question"] = sg["cau_hoi_moi"]
+            if sg.get("dap_an_moi"):
+                p["answer_ref"] = sg["dap_an_moi"]
+            if sg.get("expected_behavior_moi"):
+                p["expected_behavior"] = sg["expected_behavior_moi"]
+            if sg.get("user_ctx_khoa_moi") is not None:
+                p["khoa"] = sg["user_ctx_khoa_moi"]
+            if sg["action"] == "reject":
+                p["reason"] = "khac"
+                p["note"] = sg.get("ly_do") or p["note"]
+            res = self.review(qid, sg["action"], reviewer, p)
+            r = self.by_id(qid)
+            r["suggestion"] = {**sg, "applied_by": reviewer, "applied_time": T.now()}
+            self.save()
+            return res
 
     def add_human(self, reviewer: str, p: dict) -> dict:
         if not reviewer:
@@ -391,6 +509,8 @@ def make_handler(store: Store):
                     return self._json(200, {"ok": True})
                 if self.path == "/api/review":
                     return self._json(200, store.review(p["id"], p["action"], who, p))
+                if self.path == "/api/suggestion/apply":
+                    return self._json(200, store.apply_suggestion(p["id"], who, p.get("note", "")))
                 if self.path == "/api/add":
                     return self._json(200, store.add_human(who, p))
                 if self.path == "/api/probe":
@@ -472,7 +592,7 @@ async function setMode(m){mode=m;for(const x of ['llm','oos','add','sum'])$('t_'
  if(m==='llm'||m==='oos')await loadQueue();else if(m==='add')viewAdd();else viewSum()}
 async function loadQueue(keep){const r=await api(`/api/queue?mode=${mode}&doc_type=${encodeURIComponent($('f_dt').value)}&status=${$('f_st').value}`);items=r.items;const p=r.progress;
  $('prog').textContent=`Của bạn: ${p.done}/${p.total} đã duyệt, ${p.pending} chưa, ${p.unsure} không chắc`;
- $('list').innerHTML=items.map((it,i)=>`<div class="it" data-i="${i}"><span class="badge ${it.status}">${it.status}</span><span class="badge">${esc(it.doc_type)}/${esc(it.type)}</span>${it.flags.length?'<span class="chip w">!</span>':''}<br>${esc(it.question)}</div>`).join('')||'<p class="hint">Hàng đợi trống.</p>';
+ $('list').innerHTML=items.map((it,i)=>`<div class="it" data-i="${i}"><span class="badge ${it.status}">${it.status}</span><span class="badge">${esc(it.doc_type)}/${esc(it.type)}</span>${it.flags.length?'<span class="chip w">!</span>':''}${it.de_xuat?'<span class="chip">đề xuất</span>':''}<br>${esc(it.question)}</div>`).join('')||'<p class="hint">Hàng đợi trống.</p>';
  for(const e of $('list').querySelectorAll('.it'))e.onclick=()=>openIdx(+e.dataset.i);
  if(items.length)openIdx(keep!=null?Math.min(keep,items.length-1):0);else{cur=null;$('main').innerHTML='<div class="card">Không còn câu nào trong bộ lọc này.</div>'}}
 async function openIdx(i){idx=i;for(const e of $('list').querySelectorAll('.it'))e.classList.toggle('on',+e.dataset.i===i);const e=$('list').querySelector(`.it[data-i="${i}"]`);if(e)e.scrollIntoView({block:'nearest'});
@@ -485,7 +605,7 @@ function viewQ(d){const q=cur;const oos=q.expected_behavior==='refuse';
  ${oos?'':`<div class="hint">Câu trả lời tham chiếu</div><textarea id="q_a" rows="2">${esc(q.answer_ref)}</textarea>`}
  <div class="row">Loại <select id="q_t">${d.types.map(t=>`<option ${t===q.type?'selected':''}>${t}</option>`).join('')}</select> Khóa (user_ctx) <input id="q_k" size="3" value="${q.user_ctx&&q.user_ctx.khoa||''}">
  Hành vi <select id="q_b">${['answer','refuse','ask_clarify_or_multi_version'].map(t=>`<option ${t===q.expected_behavior?'selected':''}>${t}</option>`).join('')}</select>${q.oos_kind?`<span class="chip">${esc(q.oos_kind)}</span>`:''}</div>
- ${oos?probeUI():spansUI()}
+ ${sugUI(q)}${oos?probeUI():spansUI()}
  <div class="row">${(q.flags||[]).includes('kien_thuc_chung')?'<label><input type="checkbox" id="x_kt"> xác nhận KHÔNG phải kiến thức chung</label>':''}${(q.flags||[]).includes('co_the_co_ten_rieng')?'<label><input type="checkbox" id="x_ten"> xác nhận không có tên người thật</label>':''}</div>
  <div class="row"><button class="b ok" id="a_ok">Chấp nhận (A)</button><button class="b pri" id="a_ed">Lưu bản sửa (E)</button><select id="rs">${Object.entries(d.reasons).map(([k,v])=>`<option value="${k}">${esc(v)}</option>`).join('')}</select><button class="b bad" id="a_rj">Loại (R)</button><button class="b" id="a_un">Không chắc (U)</button>
  <input id="note" size="30" placeholder="ghi chú" value="${esc(q.review.note||'')}"><button class="b" id="a_pv">◀ K</button><button class="b" id="a_nx">J ▶</button></div></div>
@@ -493,6 +613,11 @@ function viewQ(d){const q=cur;const oos=q.expected_behavior==='refuse';
  <div class="hint">Kéo chuột chọn đoạn trên văn bản, rồi bấm nút bên dưới.</div><div id="doc"></div></div>`}`;
  $('a_ok').onclick=()=>act('accept');$('a_ed').onclick=()=>act('edit');$('a_rj').onclick=()=>act('reject');$('a_un').onclick=()=>act('unsure');$('a_nx').onclick=()=>go(1);$('a_pv').onclick=()=>go(-1);
  if(oos){$('pr').onclick=probe}else{drawDoc();bindSel()}}
+function sugUI(q){const g=q.suggestion;if(!g)return'';const n={accept:'Chấp nhận',edit:'Sửa',reject:'Loại',unsure:'Không chắc'};
+ const f=[g.cau_hoi_moi&&`câu hỏi → ${esc(g.cau_hoi_moi)}`,g.dap_an_moi&&`đáp án → ${esc(g.dap_an_moi)}`,g.expected_behavior_moi&&`hành vi → <b>${esc(g.expected_behavior_moi)}</b>`,g.user_ctx_khoa_moi!=null&&`khóa → <b>${g.user_ctx_khoa_moi}</b>`].filter(Boolean);
+ return `<div class="card" style="background:#fff8e1"><b>Đề xuất từ ${esc(g.source)}${g.override?' (ghi đè)':''}: ${n[g.action]}</b>${g.applied_by?` <span class="chip">đã xác nhận bởi ${esc(g.applied_by)}</span>`:''}<br>${f.join('<br>')}<div class="hint">${esc(g.ly_do||'')}</div>
+ <button class="b ok" onclick="applySug()">Xác nhận đề xuất</button> <span class="hint">(áp dụng đề xuất; hoặc tự quyết bằng các nút bên dưới)</span></div>`}
+window.applySug=async()=>{const r=await api('/api/suggestion/apply',{id:cur.id,reviewer:$('who').value,note:$('note').value});if(!r.ok)return flash(r.loi,1);flash('Đã xác nhận đề xuất: '+r.status);window._scrolled=0;await loadQueue(idx)};
 function spansUI(){const ex=cur.expected||[];return `<div class="hint">Span đáp án (${ex.length})</div><div id="spans">${ex.map((e,i)=>spanRow(e,i)).join('')||'<span class="err">chưa có span</span>'}</div>
  <div class="row"><button class="b" id="s_add">+ Thêm vùng chọn làm span mới</button><button class="b" id="s_rep" disabled>Thay span đang chọn bằng vùng chọn</button><span id="selinfo" class="hint">chưa chọn vùng</span></div>`}
 function spanRow(e,i){return `<div class="spanrow" data-i="${i}"><b>#${i+1}</b><span>${esc(e.doc_id.slice(0,14))} [${e.char_start}-${e.char_end}]</span><q>${esc((e.quote||'').slice(0,220))}</q><button class="b" onclick="pickSpan(${i})">chọn</button><button class="b" onclick="delSpan(${i})">xóa</button></div>`}

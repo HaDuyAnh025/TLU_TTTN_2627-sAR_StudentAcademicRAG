@@ -156,20 +156,22 @@ def score_question(q: dict, ranked_ids: list[str], ctx_items: list[dict], ix: Ch
     cov = [[chunk_cover(ix.chunks[c], s, cov_mode) if c in ix.chunks else 0.0 for s in spans] for c in ranked_ids]  # [rank][span]
     hit_rank = next((i + 1 for i, row in enumerate(cov) if any(v >= thr for v in row)), None)
     out = {"mrr": 1.0 / hit_rank if hit_rank else 0.0, "first_hit_rank": hit_rank}
+    any_mode = q.get("expected_match") == "any"   # span của bất kỳ phiên bản nào trúng là đủ (câu đã đổi từ ask_clarify sang answer)
+    agg = (lambda hits: 1.0 if hits else 0.0) if any_mode else (lambda hits: len(hits) / n)
     for k in ks:
-        out[f"recall@{k}"] = sum(1 for j in range(n) if any(cov[i][j] >= thr for i in range(min(k, len(cov))))) / n
+        out[f"recall@{k}"] = agg([j for j in range(n) if any(cov[i][j] >= thr for i in range(min(k, len(cov))))])
     # budget: hợp các mục context
     if cov_mode == "text":
         ctx_text = "\n".join((it.get("text") or "") for it in ctx_items)
-        got = sum(1 for s in spans if text_coverage(ctx_text, s["quote"]) >= thr)
+        got = [j for j, s in enumerate(spans) if text_coverage(ctx_text, s["quote"]) >= thr]
     else:
         by_doc: dict[str, list[tuple[int, int]]] = defaultdict(list)
         for it in ctx_items:
             iv = item_interval(it, ix)
             if iv:
                 by_doc[iv[0]].append((iv[1], iv[2]))
-        got = sum(1 for s in spans if T.union_coverage(by_doc.get(s["doc_id"], []), (s["char_start"], s["char_end"])) >= thr)
-    out["recall@budget"] = got / n
+        got = [j for j, s in enumerate(spans) if T.union_coverage(by_doc.get(s["doc_id"], []), (s["char_start"], s["char_end"])) >= thr]
+    out["recall@budget"] = agg(got)
     return out
 
 
