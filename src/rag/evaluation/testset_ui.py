@@ -41,23 +41,41 @@ ACTION_COLS = ("de_xuat", "de_xuat_cuoi", "de_xuat_chatbot")
 KEEP = {"", "(giữ nguyên)", "giữ nguyên", "-", "none", "nan"}
 
 
-def read_table(path: Path) -> list[dict]:
-    """Đọc .csv (UTF-8, có/không BOM) hoặc .xlsx (sheet đầu) thành list dict theo tiêu đề cột."""
+def read_tables(path: Path, sheet: str | None = None) -> list[tuple[str, list[dict]]]:
+    """Đọc .csv (UTF-8, có/không BOM) hoặc .xlsx thành [(tên sheet, list dict theo tiêu đề cột)].
+    sheet: None = sheet đầu; "all" = mọi sheet; tên = đúng sheet đó."""
     import csv
     if path.suffix.lower() == ".csv":
         with path.open(encoding="utf-8-sig", newline="") as f:
-            return [{k.strip(): (v or "") for k, v in r.items() if k} for r in csv.DictReader(f)]
+            return [("csv", [{k.strip(): (v or "") for k, v in r.items() if k} for r in csv.DictReader(f)])]
     from openpyxl import load_workbook
-    ws = load_workbook(path, read_only=True, data_only=True).worksheets[0]
-    it = ws.iter_rows(values_only=True)
-    head = [str(c).strip() if c is not None else "" for c in next(it)]
-    return [{h: ("" if c is None else str(c)) for h, c in zip(head, row) if h} for row in it if any(c is not None for c in row)]
+    wb = load_workbook(path, read_only=True, data_only=True)
+    if sheet in (None, ""):
+        sheets = wb.worksheets[:1]
+    elif sheet == "all":
+        sheets = wb.worksheets
+    else:
+        if sheet not in wb.sheetnames:
+            raise ValueError(f"không có sheet '{sheet}' (có: {wb.sheetnames})")
+        sheets = [wb[sheet]]
+    out = []
+    for ws in sheets:
+        it = ws.iter_rows(values_only=True)
+        head = [str(c).strip() if c is not None else "" for c in next(it)]
+        out.append((ws.title, [{h: ("" if c is None else str(c)) for h, c in zip(head, row) if h} for row in it if any(c is not None for c in row)]))
+    return out
+
+
+def read_table(path: Path, sheet: str | None = None) -> list[dict]:
+    return [r for _, rows in read_tables(path, sheet) for r in rows]
 
 
 def parse_suggestion(row: dict, source: str) -> dict:
     col = next((c for c in ACTION_COLS if (row.get(c) or "").strip()), None)
     act = (row.get(col) or "").strip().lower() if col else ""
-    sg = {"source": source, "time": T.now(), "ly_do": (row.get("ly_do") or row.get("ly_do_ghi_de") or "").strip()}
+    sg = {"source": source, "time": T.now(), "ly_do": (row.get("ly_do") or row.get("ly_do_ghi_de") or row.get("ghi_chu") or "").strip()}
+    if (row.get("muc_do_tin_cay") or "").strip():
+        sg["tin_cay"] = row["muc_do_tin_cay"].strip()
     if act:
         if act not in ACTION_MAP:
             raise ValueError(f"đề xuất không hợp lệ: '{row.get(col)}'")
@@ -291,25 +309,27 @@ class Store:
             return {"ok": True, "status": status, "changed": changed}
 
     # ---------------------------------------------------------- đề xuất nhập từ file (chatbot / người duyệt khác)
-    def import_suggestions(self, path: Path, source: str) -> dict:
+    def import_suggestions(self, path: Path, source: str, sheet: str | None = None) -> dict:
         """Nhập đề xuất từ .xlsx/.csv vào trường `suggestion` của câu. KHÔNG đổi review.status và KHÔNG đổi nội dung câu:
         chỉ khi người duyệt bấm "Xác nhận đề xuất" trong UI mới áp dụng. Nhập sau ghi đè nhập trước (cùng id), trừ khi đề xuất cũ là
         'ghi đè' (nguồn có "ghi_de" hoặc cột ghi_de có giá trị) và đề xuất mới thì không."""
-        rows = read_table(Path(path))
+        tables = read_tables(Path(path), sheet)   # cùng file nhiều sheet: sheet sau ghi đè sheet trước (cùng id)
+        rows = [(name, r) for name, rs in tables for r in rs]
         override_src = "ghi_de" in source.lower()
-        out = {"file": str(path), "source": source, "rows": len(rows), "imported": 0, "replaced": 0, "kept_override": 0, "errors": []}
+        out = {"file": str(path), "source": source, "rows": len(rows), "sheets": {n: len(rs) for n, rs in tables}, "imported": 0, "replaced": 0,
+               "kept_override": 0, "errors": []}
         with self.lock:
             self._fresh()
-            for i, row in enumerate(rows, 2):
+            for i, (sheet_name, row) in enumerate(rows, 2):
                 qid = (row.get("id") or "").strip()
                 try:
                     sug = parse_suggestion(row, source)
                     r = self.by_id(qid)
                 except KeyError:
-                    out["errors"].append({"id": qid, "dong": i, "loi": "không có id này trong questions.jsonl"})
+                    out["errors"].append({"id": qid, "dong": i, "sheet": sheet_name, "loi": "không có id này trong questions.jsonl"})
                     continue
                 except ValueError as e:
-                    out["errors"].append({"id": qid, "dong": i, "loi": str(e)})
+                    out["errors"].append({"id": qid, "dong": i, "sheet": sheet_name, "loi": str(e)})
                     continue
                 sug["override"] = override_src or bool((row.get("ghi_de") or "").strip())
                 old = r.get("suggestion")
@@ -325,6 +345,21 @@ class Store:
             self._log({"reviewer": self.reviewer, "action": "import_suggestions", "file": Path(path).name, "source": source, "imported": out["imported"],
                        "errors": len(out["errors"])})
         return out
+
+    def clear_suggestions(self, source: str | None = None) -> int:
+        """Xóa đề xuất chưa được xác nhận (của một nguồn, hoặc tất cả). Đề xuất đã áp dụng (applied_by) được giữ."""
+        n = 0
+        with self.lock:
+            self._fresh()
+            for r in self.rows:
+                sg = r.get("suggestion")
+                if sg and not sg.get("applied_by") and (source is None or sg.get("source") == source):
+                    del r["suggestion"]
+                    n += 1
+            if n:
+                self.save()
+                self._log({"reviewer": self.reviewer, "action": "clear_suggestions", "source": source, "n": n})
+        return n
 
     def apply_suggestion(self, qid: str, reviewer: str, note: str = "") -> dict:
         """"Xác nhận đề xuất": áp dụng đề xuất của câu (sửa câu hỏi/đáp án/hành vi/khóa, rồi chấp nhận/sửa/loại/không chắc)."""

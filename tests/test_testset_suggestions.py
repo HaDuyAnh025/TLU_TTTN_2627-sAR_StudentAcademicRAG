@@ -111,3 +111,24 @@ def test_eval_any_match_counts_hit_when_any_version_span_is_covered():
     assert anym["recall@5"] == 1.0 and anym["recall@1"] == 1.0 and anym["recall@budget"] == 1.0
     miss = E.score_question({"expected": spans, "expected_match": "any"}, [], [], ix)
     assert miss["recall@5"] == 0.0 and miss["recall@budget"] == 0.0
+
+
+def test_multi_sheet_import_later_sheet_overrides_and_clear(store, tmp_path):
+    from openpyxl import Workbook
+    wb = Workbook()
+    a = wb.active
+    a.title = "B2"
+    a.append(["id", "de_xuat", "muc_do_tin_cay", "ghi_chu"])
+    a.append(["q1", "Chấp nhận", "cao", "ban đầu"])
+    b = wb.create_sheet("B1_cap_nhat")
+    b.append(["id", "de_xuat", "ghi_chu"])
+    b.append(["q1", "Loại", "cập nhật"])
+    wb.save(tmp_path / "m.xlsx")
+    assert store.import_suggestions(tmp_path / "m.xlsx", "x")["sheets"] == {"B2": 1}                  # mặc định: sheet đầu
+    r = store.import_suggestions(tmp_path / "m.xlsx", "x", "all")
+    assert r["sheets"] == {"B2": 1, "B1_cap_nhat": 1} and r["replaced"] == 2
+    sg = store.by_id("q1")["suggestion"]
+    assert sg["action"] == "reject" and sg["ly_do"] == "cập nhật"
+    with pytest.raises(ValueError, match="không có sheet"):
+        store.import_suggestions(tmp_path / "m.xlsx", "x", "khong_co")
+    assert store.clear_suggestions() == 1 and "suggestion" not in store.by_id("q1")
