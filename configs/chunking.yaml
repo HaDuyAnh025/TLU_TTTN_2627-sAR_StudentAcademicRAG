@@ -23,6 +23,11 @@ table_vlm:
     - Chữ hoặc số không đọc được: ghi đúng `[?]`; tuyệt đối không tự bịa nội dung.
     - Chỉ dùng văn bản thuần: không in đậm/nghiêng (không dùng ** hay *), không dùng thẻ HTML như <br>; xuống dòng trong một ô thì nối bằng dấu cách.
     - Bỏ qua dấu mộc, chữ ký, số trang. Không thêm lời bình luận, chỉ trả về nội dung trang.
+# Trang rác (OCR ra chuỗi ký tự vô nghĩa, xem src/rag/chunking/garbage.py): bỏ khỏi chunk. Tài liệu còn <= min_usable_ratio số trang
+# dùng được thì loại cả tài liệu khỏi đầu vào embedding (chuyển sang excluded_chunks.jsonl, lý do garbage).
+garbage:
+  enabled: true
+  min_usable_ratio: 0.10
 paths:
   clean_dir: data/interim/clean
   manifest: data/raw/manifest.jsonl

@@ -30,6 +30,8 @@ class Document:
     file: str
     text: str
     spans: list[PageSpan] = field(default_factory=list)
+    dropped_pages: list[int] = field(default_factory=list)  # số trang (từ 1) bị loại vì là trang rác (garbage.py)
+    n_pages: int = 0  # tổng số trang của tài liệu (gồm cả trang bị loại)
     _ocr_blocks: list[tuple[int, int]] | None = field(default=None, repr=False)
 
     def pages_for(self, start: int, end: int) -> tuple[int | None, int | None]:
@@ -91,8 +93,10 @@ def _trailing_header(text: str) -> tuple[str, bool] | None:
     return "", False
 
 
-def build_document(data: dict) -> Document:
+def build_document(data: dict, drop_garbage: bool = False) -> Document:
     """Dựng Document từ nội dung JSON của clean/. Trang xếp theo `page` (None = ảnh đơn, coi là 1 trang).
+
+    drop_garbage: bỏ các trang rác (garbage.page_quality(...).is_garbage); số trang bị loại ghi ở `dropped_pages`.
 
     Bảng Markdown vắt qua 2 trang: nếu trang sau lặp lại dòng header (và dòng `|---|`) của bảng trang trước thì bỏ phần lặp,
     và nối bằng một dấu xuống dòng (không chèn dòng trống) để bảng liền mạch.
@@ -102,9 +106,15 @@ def build_document(data: dict) -> Document:
     spans: list[PageSpan] = []
     pos = 0
     carry: str | None = None  # header của bảng đang mở ở cuối trang trước
-    for p in pages:
+    dropped: list[int] = []
+    if drop_garbage:
+        from .garbage import page_quality
+    for idx, p in enumerate(pages):
         t = normalize_text(p["text"])
         if not t:
+            continue
+        if drop_garbage and page_quality(t).is_garbage:
+            dropped.append(p["page"] + 1 if p["page"] is not None else idx + 1)
             continue
         join = PAGE_JOIN
         if parts and carry is not None and t.lstrip().startswith("|"):
@@ -130,7 +140,7 @@ def build_document(data: dict) -> Document:
         elif tr[1]:
             carry = tr[0]
         # bảng tiếp nối không có header trong trang này: giữ carry cũ
-    return Document(doc_id_of(data["file"]), data["file"], "".join(parts), spans)
+    return Document(doc_id_of(data["file"]), data["file"], "".join(parts), spans, dropped, len(pages))
 
 
 def load_table_vlm_fixes(path: Path | None) -> dict[str, dict]:
@@ -182,7 +192,7 @@ def apply_table_vlm(data: dict, vlm: dict | None, fixes: dict | None = None) -> 
 
 
 def iter_documents(clean_dir: Path, only: set[str] | None = None, table_vlm_dir: Path | None = None, with_plain: bool = False,
-                   fixes_path: Path | None = None):
+                   fixes_path: Path | None = None, drop_garbage: bool = False):
     """Duyệt các tài liệu trong clean/ theo thứ tự tên file; bỏ `_manifest.json` (và không đọc `*.sha256`).
 
     `table_vlm_dir` (khi use_table_vlm = true): dùng trang đọc lại bằng VLM thay cho trang tương ứng, trừ trang need_review.
@@ -198,8 +208,8 @@ def iter_documents(clean_dir: Path, only: set[str] | None = None, table_vlm_dir:
         plain = None
         if table_vlm_dir is not None and (table_vlm_dir / f"{did}.json").exists():
             if with_plain:  # bản không dùng VLM của cùng tài liệu (cho thí nghiệm ablation)
-                plain = build_document(data)
+                plain = build_document(data, drop_garbage)
             data = apply_table_vlm(data, json.loads((table_vlm_dir / f"{did}.json").read_text(encoding="utf-8")), fixes.get(did))
-        doc = build_document(data)
+        doc = build_document(data, drop_garbage)
         doc.plain = plain  # type: ignore[attr-defined]
         yield doc

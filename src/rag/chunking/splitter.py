@@ -100,7 +100,7 @@ class Chunker:
     def _meta(self, doc: Document, dm: DocMeta, cs: int, ce: int, text_for_alias: str, **kw) -> ChunkMeta:
         ps, pe = doc.pages_for(cs, ce)
         base = dm.model_dump(exclude={"file", "do_chac", "can_kiem_tra", "ghi_chu_duyet", "trung_voi", "parser_mode"})
-        base.update(char_start=cs, char_end=ce, page_start=ps, page_end=pe, text_routes=doc.routes_for(cs, ce),
+        base.update(trang_bi_loai=list(doc.dropped_pages), char_start=cs, char_end=ce, page_start=ps, page_end=pe, text_routes=doc.routes_for(cs, ce),
                     aliases=find_aliases(text_for_alias, self.aliases), ocr_table_suspect=doc.ocr_table_suspect(cs, ce))
         base.update(kw)
         return ChunkMeta(**base)
@@ -506,7 +506,11 @@ def chunk_corpus(config: str = "all", only: set[str] | None = None, out_dir: Pat
         ablation = bool(vlm_dir) and "c2" in names  # c2_novlm_chunks.jsonl: c2 với văn bản gốc, chỉ cho tài liệu có trang trong table_vlm/
         if ablation:
             handlers["c2_novlm"] = open(out_dir / "chunks" / "c2_novlm_chunks.jsonl", "w", encoding="utf-8")
-        for doc in iter_documents(clean_dir, only, vlm_dir, with_plain=ablation, fixes_path=paths.get("table_vlm_fixes")):
+        gcfg = cfg.get("garbage") or {}
+        drop_garbage = bool(gcfg.get("enabled", False))
+        min_usable = float(gcfg.get("min_usable_ratio", 0.10))
+        garbage_rows: list[dict] = []
+        for doc in iter_documents(clean_dir, only, vlm_dir, with_plain=ablation, fixes_path=paths.get("table_vlm_fixes"), drop_garbage=drop_garbage):
             dm = metas.get(doc.doc_id)
             if dm is None:
                 log.warning("%s: không có trong doc_meta, bỏ qua", doc.doc_id)
@@ -515,23 +519,35 @@ def chunk_corpus(config: str = "all", only: set[str] | None = None, out_dir: Pat
                 log.info("%s: bản trùng của %s -> bỏ qua, không chunk", doc.doc_id, dm.trung_voi)
                 skipped.append({"doc_id": doc.doc_id, "ly_do": f"trung_voi={dm.trung_voi}"})
                 continue
+            usable = doc.n_pages - len(doc.dropped_pages)
+            garbage_doc = bool(doc.dropped_pages) and doc.n_pages > 0 and usable / doc.n_pages <= min_usable
+            if doc.dropped_pages:
+                log.warning("%s: loại %d/%d trang rác %s%s", doc.doc_id, len(doc.dropped_pages), doc.n_pages, doc.dropped_pages,
+                            " -> còn <= %d%% trang dùng được: LOẠI CẢ TÀI LIỆU (garbage)" % round(100 * min_usable) if garbage_doc else "")
+                garbage_rows.append({"doc_id": doc.doc_id, "so_trang": doc.n_pages, "so_trang_bi_loai": len(doc.dropped_pages),
+                                     "trang_bi_loai": " ".join(map(str, doc.dropped_pages)), "ti_le_dung_duoc": round(usable / doc.n_pages, 3) if doc.n_pages else 0,
+                                     "loai_ca_tai_lieu": garbage_doc, "in_scope": dm.in_scope})
+            main = dm.in_scope and not garbage_doc  # chỉ tài liệu trong phạm vi và không phải toàn rác mới vào c*_chunks.jsonl
+            reason = "out_of_scope" if not dm.in_scope else "garbage"
             (out_dir / "docs" / f"{doc.doc_id}.txt").write_text(doc.text, encoding="utf-8")
             pages = [{"start": s.start, "end": s.end, "page": s.page, "route": s.route} for s in doc.spans]
             (out_dir / "docs" / f"{doc.doc_id}.pages.json").write_text(json.dumps(pages, ensure_ascii=False), encoding="utf-8")
             for name in names:
                 if name == "c3":
                     chunks, parents = chunker.c3(doc, dm)
-                    for pr in parents if dm.in_scope else []:  # tài liệu ngoài phạm vi: không có parent trong file đầu vào embedding
+                    for pr in parents if main else []:  # tài liệu ngoài phạm vi: không có parent trong file đầu vào embedding
                         handlers["c3_parents"].write(json.dumps(pr, ensure_ascii=False) + "\n")
                 else:
                     chunks = chunker.c1(doc, dm) if name == "c1" else chunker.c2(doc, dm)
                 # in_scope=false: vẫn chunk nhưng ghi riêng, KHÔNG vào c*_chunks.jsonl (đầu vào bước embedding)
-                target = handlers[name] if dm.in_scope else handlers["excluded"]
+                target = handlers[name] if main else handlers["excluded"]
                 for c in chunks:
+                    if not main:
+                        c.metadata.excluded_reason = reason
                     target.write(c.model_dump_json() + "\n")
-                key = name if dm.in_scope else f"excluded_{name}"
+                key = name if main else f"excluded_{name}"
                 counts[key] = counts.get(key, 0) + len(chunks)
-                if name == "c2" and ablation and dm.in_scope and getattr(doc, "plain", None) is not None:
+                if name == "c2" and ablation and main and getattr(doc, "plain", None) is not None:
                     base = chunker.c2(doc.plain, dm)
                     for c in base:
                         handlers["c2_novlm"].write(c.model_dump_json() + chr(10))
@@ -540,6 +556,11 @@ def chunk_corpus(config: str = "all", only: set[str] | None = None, out_dir: Pat
             top = write_drop_report(out_dir / "chunks" / "procedural_drop_report.csv", chunker.drop_rows)
             for r in top[:10]:
                 log.info("tỉ lệ bỏ cao: %s %s %.2f%% (%d/%d ký tự)", r["doc_id"], r["doc_type"], r["pct_removed"], r["removed_total"], r["total_chars"])
+        if garbage_rows:
+            with (out_dir / "chunks" / "garbage_dropped.csv").open("w", encoding="utf-8-sig", newline="") as fh:
+                w = csv.DictWriter(fh, fieldnames=list(garbage_rows[0]))
+                w.writeheader()
+                w.writerows(garbage_rows)
         if chunker.promoted_log:
             with (out_dir / "chunks" / "table_title_promoted.csv").open("w", encoding="utf-8-sig", newline="") as fh:
                 w = csv.DictWriter(fh, fieldnames=["doc_id", "trang", "tieu_de", "in_scope"])

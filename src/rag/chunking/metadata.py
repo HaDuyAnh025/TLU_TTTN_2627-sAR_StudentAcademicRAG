@@ -111,6 +111,8 @@ class ChunkMeta(BaseModel):
     row_end: int | None = None
     nganh_ma: str | None = None  # mã ngành của mục ngành chứa chunk (ctdt nhiều ngành, tờ rơi); null nếu chunk không thuộc mục ngành
     nganh_ten: str | None = None  # tên ngành chuẩn (theo configs/nganh.yaml)
+    trang_bi_loai: list[int] = Field(default_factory=list)  # trang (từ 1) của tài liệu đã bị loại vì là trang rác
+    excluded_reason: str | None = None  # chỉ có trong excluded_chunks.jsonl: out_of_scope | garbage
     nganh_ma_goc: str | None = None  # mã ngành gốc khi là chương trình riêng của một ngành (7340101A -> 7340101), còn lại null
 
 
