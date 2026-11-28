@@ -861,3 +861,45 @@ def summarize(ok: list[dict], rejected: list[dict]) -> str:
     if fl:
         lines += ["", "Cờ cần người duyệt chú ý: " + ", ".join(f"{k}={v}" for k, v in fl.most_common())]
     return "\n".join(lines)
+
+
+# ------------------------------------------------------------------ bổ sung tra_bang cho nhóm ctdt-VLM
+def vlm_page_ranges(doc_id: str) -> list[tuple[int, int]]:
+    """Khoảng ký tự của các trang đang dùng bản VLM (route 'vlm_table' trong data/processed/docs/<doc>.pages.json)."""
+    p = T.DOCS_DIR / f"{doc_id}.pages.json"
+    if not p.exists():
+        return []
+    return [(x["start"], x["end"]) for x in json.loads(p.read_text(encoding="utf-8")) if x.get("route") == "vlm_table"]
+
+
+def used_unit_ranges(questions: list[dict], calls: list[dict] | None = None) -> dict[str, list[tuple[int, int]]]:
+    """Đơn vị đã sinh (từ gen.unit của câu hỏi) hoặc đã có trong kế hoạch lời gọi."""
+    used: dict[str, list[tuple[int, int]]] = {}
+    ids = [q.get("gen", {}).get("unit", "") for q in questions] + [c["unit"]["unit_id"] for c in calls or [] if "unit" in c]
+    for uid in ids:
+        m = re.fullmatch(r"(.+):(\d+)-(\d+)", uid or "")
+        if m:
+            used.setdefault(m.group(1), []).append((int(m.group(2)), int(m.group(3))))
+    return used
+
+
+def extra_vlm_calls(cfg: dict, docs: dict[str, dict], used: dict[str, list[tuple[int, int]]], n_calls: int) -> list[dict]:
+    """n_calls lời gọi tra_bang mới trên dòng bảng thuộc trang VLM của tài liệu ctdt, khác các đơn vị đã dùng, cùng bộ lọc tài liệu và prompt như cũ."""
+    vlm = vlm_doc_ids()
+    pool: list[dict] = []
+    for d, v in sorted(docs.items()):
+        if v["doc_type"] != "ctdt" or d not in vlm:
+            continue
+        rngs = vlm_page_ranges(d)
+        for u in extract_units(d, "ctdt", T.load_doc_text(d), cfg["generation"]):
+            if u["kind"] == "table" and any(a <= u["char_start"] and u["char_end"] <= b for a, b in rngs):
+                u["group"], u["vlm"] = "ctdt", True
+                pool.append(u)
+    cand = [u for u in pool if not _overlaps(used, u)]
+    picks = _round_robin(cand, n_calls, f"{cfg['seed']}|extra_vlm", dict(used), 3)
+    out = []
+    for u in picks:
+        u = {**u, "qtype": "tra_bang"}
+        out.append({"call_id": f"gen|{u['unit_id']}|tra_bang", "kind": "gen", "qtype": "tra_bang", "unit": u, "prompt": render_prompt(u, docs[u["doc_id"]]),
+                    "prompt_sha256": prompt_sha("tra_bang")})
+    return out

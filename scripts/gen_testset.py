@@ -43,6 +43,32 @@ def print_stats(rows: list[dict]) -> None:
         print(f"  {d:16s} {t:14s} {v}")
 
 
+def extra_vlm(a, cfg, docs, model: str, qpath: Path, gdir: Path) -> None:
+    import math
+    existing = T.load_questions(qpath)
+    calls = G.extra_vlm_calls(cfg, docs, G.used_unit_ranges(existing), math.ceil(a.extra_vlm * (1 + cfg["overgen"])))
+    raw_path = gdir / "raw_calls_extra_vlm.jsonl"
+    done = {r["call_id"] for r in G.read_raw(raw_path)}
+    info = G.dry_run(calls, cfg, model, done)
+    print(f"Bổ sung ctdt-VLM tra_bang: {info['n_calls']} lời gọi mới, vào ~{info['input_tokens']:,} / ra ~{info['output_tokens']:,} token, ~{info['cost_usd']:.3f} USD")
+    ok, why = frozen_ok()
+    if not ok and not a.skip_frozen_check:
+        raise SystemExit(f"CHƯA gọi API: FROZEN.md chưa có dòng 'Nguồn: clean sau khi gộp label…' ({why}).")
+    if not a.yes:
+        return print("Chưa gọi API. Xác nhận bằng --yes")
+    mc = cfg["generation"].get("max_cost_usd")
+    if mc is not None and info["cost_usd"] > mc:
+        raise SystemExit(f"CHƯA gọi API: chi phí {info['cost_usd']:.3f} > max_cost_usd={mc}")
+    chat = G.OpenAIChat(model, cfg["generation"]["temperature"], cfg["generation"]["max_completion_tokens"])
+    res = G.run_calls(calls, chat, raw_path, model, cfg)
+    ok_q, rejected = G.build_questions(calls, G.read_raw(raw_path), cfg, docs, existing)
+    ok_q = ok_q[: a.extra_vlm]   # sinh dư rồi cắt về N; phần dư vẫn nằm trong log thô
+    T.save_questions(existing + ok_q, qpath)
+    print(f"Thêm được {len(ok_q)}/{a.extra_vlm} câu (dừng: {res['stopped']}); loại tự động: {dict(Counter(r['reason'] for r in rejected))}")
+    for q in ok_q:
+        print(f"- [{q['id']}] {q['question']}  (trùng từ {q['lexical_overlap']})")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--yes", action="store_true", help="gọi LLM thật")
@@ -54,6 +80,7 @@ def main() -> None:
     ap.add_argument("--price-in", type=float, help="USD / 1 triệu token đầu vào (ghi đè configs/testset.yaml)")
     ap.add_argument("--price-out", type=float, help="USD / 1 triệu token đầu ra")
     ap.add_argument("--model", help="ghi đè mô hình (mặc định theo configs/ocr.yaml: vlm.openai.model)")
+    ap.add_argument("--extra-vlm", type=int, metavar="N", help="sinh thêm N câu tra_bang cho nhóm ctdt-VLM (đơn vị mới, khác các đơn vị đã dùng), ghép vào questions.jsonl")
     ap.add_argument("--limit", type=int, help="chỉ gọi N lời gọi đầu (thử nhỏ)")
     a = ap.parse_args()
 
@@ -82,6 +109,8 @@ def main() -> None:
     model = a.model or G.gen_model(cfg)
     meta = G.load_doc_meta()
     docs = G.eligible_docs(meta)
+    if a.extra_vlm:
+        return extra_vlm(a, cfg, docs, model, qpath, gdir)
     print(f"{len(docs)} tài liệu đủ điều kiện (in_scope, hiệu lực, đại học). Lập kế hoạch lời gọi (chọn đơn vị từ văn bản, seed={cfg['seed']}); mất ~1 phút...")
     calls = G.plan_calls(cfg, docs, meta)
     raw_path = gdir / "raw_calls.jsonl"
