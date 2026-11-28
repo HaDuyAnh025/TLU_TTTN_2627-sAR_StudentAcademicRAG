@@ -119,7 +119,7 @@ def sec_quick() -> None:
     h("quick: hạng chunk đúng đầu tiên (5 câu x không khóa/khóa 38)")
     p = EVAL_DIR / "retrieval_quick_eval.json"
     d = json.loads(p.read_text(encoding="utf-8"))
-    modes = ["dense", "bm25", "hybrid", "hybrid_rerank"]
+    modes = list(d["table"][0]["ranks"])
     print(f"  {'câu':60s} {'ctx':8s} " + " ".join(f"{m:>13s}" for m in modes))
     sums = {m: 0 for m in modes}
     for r in d["table"]:

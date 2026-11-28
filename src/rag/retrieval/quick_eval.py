@@ -79,7 +79,7 @@ def run(config: str = "c2", out_dir: Path | None = None) -> str:
             table.append(row)
     fmt = lambda x: "-" if x is None else str(x)
     md = ["# Đánh giá nhanh retrieval (sar_%s)" % config, "", "Hạng của chunk đúng đầu tiên (- = không nằm trong ứng viên).", "",
-          "| # | Câu hỏi | user_ctx | dense | bm25 | hybrid | hybrid_rerank |", "|---|---|---|---|---|---|---|"]
+          "| # | Câu hỏi | user_ctx | " + " | ".join(MODES) + " |", "|---|---|---|" + "---|" * len(MODES)]
     for i, r in enumerate(table):
         md.append(f"| {i // 2 + 1} | {r['q']} | {r['ctx']} | " + " | ".join(fmt(r["ranks"][m]) for m in MODES) + " |")
     md += ["", "## Đáp án đúng (định nghĩa trước khi chạy)", ""] + [f"{i}. {q} → {d}" for i, (q, d, _) in enumerate(CASES, 1)]
