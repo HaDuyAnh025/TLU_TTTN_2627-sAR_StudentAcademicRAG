@@ -350,3 +350,21 @@ def test_retrieval_result_records_max_dense_cosine_and_bm25(tmp_path):
     from rag.pipeline import summarize_retrieval
     s = summarize_retrieval(h)
     assert s["max_dense_cosine"] == h.max_dense_cosine and s["max_bm25"] == h.max_bm25 and "hybrid_score" not in s
+
+
+def test_model_not_found_with_sources_section_is_refusal_not_citation_failure():
+    raw = ("Mình không tìm thấy thông tin này trong các văn bản được cung cấp. Bạn có thể kiểm tra từ nguồn khác." + chr(10) + chr(10) +
+           "Nguồn:" + chr(10) + "[1] THÔNG BÁO ... , trang.")
+    llm = FakeLLM(raw)
+    r = pipe(llm=llm).answer("Thời tiết Hà Nội ngày mai?")
+    assert r.behavior == "refuse" and r.reason == "not_in_context" and len(llm.calls) == 1 and r.citations == {}
+
+
+def test_prompt_v2_puts_pages_in_context_header_and_v1_unchanged():
+    items = [{"text": "[T] a", "scope": "mọi khóa", "page_start": 3, "page_end": 4}, {"text": "[T] b", "scope": "khóa 38", "page_start": 7, "page_end": 7}]
+    v2 = P.build_messages("v2", "q", items)[1]["content"]
+    assert "[1] (Phạm vi áp dụng: mọi khóa; Trang: 3–4)" in v2 and "[2] (Phạm vi áp dụng: khóa 38; Trang: 7)" in v2
+    v1 = P.build_messages("v1", "q", items)[1]["content"]
+    assert "Trang:" not in v1 and "[1] (Phạm vi áp dụng: mọi khóa)" in v1
+    assert P.prompt_sha256("v1") != P.prompt_sha256("v2")
+    assert "đúng số trang ghi ở đầu mỗi đoạn" in P.get_prompt("v2")["system"] and "đúng số trang" not in P.get_prompt("v1")["system"]

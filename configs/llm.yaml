@@ -3,7 +3,7 @@ model: gpt-4o-mini            # theo stack đã chốt; đổi được
 temperature: 0
 max_output_tokens: 600
 price_per_1m_tokens: {input: 0.15, output: 0.60}   # USD / 1 triệu token (gpt-4o-mini); null thì chỉ báo token, không quy ra tiền
-prompt_version: v1
+prompt_version: v2   # v2 = v1 + số trang trong tiêu đề mỗi đoạn (để mục Nguồn có trang)
 usage_log: data/processed/llm_usage.jsonl
 
 # Retrieval cho tầng trả lời. Cấu hình cuối (rerank, ngưỡng) sẽ chốt từ kết quả chấm trên tập dev.

@@ -114,7 +114,8 @@ class Pipeline:
             pl = next((by_chunk[ch] for ch in it["children"] if ch in by_chunk), {})
             scope = P.scope_label(pl.get("khoa_tu"), pl.get("khoa_den"))
             c = it["citation"]
-            items.append({"text": it["text"], "scope": scope, "doc_id": c["doc_id"], "khoa": (pl.get("khoa_tu"), pl.get("khoa_den"))})
+            items.append({"text": it["text"], "scope": scope, "doc_id": c["doc_id"], "khoa": (pl.get("khoa_tu"), pl.get("khoa_den")),
+                          "page_start": c["page_start"], "page_end": c["page_end"]})
             cites[k] = {"doc_id": c["doc_id"], "breadcrumb": c["breadcrumb"], "page_start": c["page_start"], "page_end": c["page_end"],
                         "source_url": c["source_url"], "scope": scope, "excerpt": _excerpt(it["text"])}
         return items, cites
@@ -209,7 +210,8 @@ class Pipeline:
         text = r.text
 
         # model tự nói không tìm thấy (không trích dẫn) -> từ chối, không coi là lỗi hậu kiểm
-        if not G.extract_citations(text) and any(m in text.lower() for m in P.MSG_MODEL_NOT_FOUND_MARKERS) and len(text) < 600:
+        body_only = G.split_sources(text)[0]  # mô hình thường vẫn ghi mục "Nguồn" khi nói không tìm thấy: chỉ xét phần nội dung
+        if not G.extract_citations(body_only) and any(m in body_only.lower()[:240] for m in P.MSG_MODEL_NOT_FOUND_MARKERS):
             timings["generate"] = round(time.perf_counter() - t, 4)
             checks["model_refusal"] = True
             return refuse(P.MSG_LOW_SCORE.format(contact=self.contact_for(query)), "not_in_context")
