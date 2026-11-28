@@ -21,10 +21,10 @@ from rag.retrieval import normalize as N
 DECISIONS = ["Chấp nhận", "Sửa", "Loại", "Không chắc"]
 BUOI_OF = {"quy_che": 1, "ctdt": 2, "hoc_phi": 2, "hoc_bong": 2, "quy_trinh": 2, "thong_bao": 2, "ke_hoach": 3, "lich_thi": 3, "tkb": 3, "ngoai_pham_vi": 3}
 ORDER = ["quy_che", "ctdt", "hoc_phi", "hoc_bong", "quy_trinh", "thong_bao", "ke_hoach", "lich_thi", "tkb", "ngoai_pham_vi"]
-DEICTIC = re.compile(r"(?<!\w)(nêu trên|này|trên|văn bản|tài liệu|quyết định)(?!\w)", re.I)
+DEICTIC = re.compile(r"(?<!\w)(quy chế này|quyết định này|văn bản này|thông báo này|tài liệu này|nêu trên|văn bản trên)(?!\w)", re.I)
 MOC_TYPES = ("lich_thi", "tkb", "ke_hoach", "hoc_phi")
 COLS = ["buoi", "stt", "id", "doc_type", "type", "expected_behavior", "khoa", "cau_hoi", "cau_tra_loi_tham_chieu", "ten_van_ban", "phien_ban",
-        "trich_doan_span", "lexical_overlap", "co", "CAN_KIEM_TRA", "quyet_dinh", "ghi_chu"]
+        "trich_doan_span", "ngu_canh", "lexical_overlap", "co", "CAN_KIEM_TRA", "khac_that", "doan_khac_nhau", "quyet_dinh", "ghi_chu"]
 KINDS = {"deictic": "Sửa: nêu rõ tên văn bản/ngành", "thieu_moc": "Thêm mốc (học kỳ/năm học/khóa/ngành)", "phien_ban": "Kiểm span đúng phiên bản",
          "ten_rieng": "Kiểm tên riêng", "vlm": "Đối chiếu bảng VLM", "so_khong_co": "Số trong đáp án không thấy trong span",
          "refuse": "Chạy thử retrieval (ngoài phạm vi)", "ask_clarify": "Xác nhận khác biệt giữa phiên bản", "overlap": "Trùng từ cao",
@@ -41,6 +41,70 @@ def _nganh_names() -> list[str]:
     if not p.exists():
         return []
     return sorted({n["ten"] for n in yaml.safe_load(p.read_text(encoding="utf-8"))["nganh"]}, key=len, reverse=True)
+
+
+UNIT_RE = re.compile(r"(?:Phòng|Khoa|Trung tâm|Ban|Viện|Bộ|Hội đồng|Văn phòng|Cổng|Thư viện)(?:\s+(?:[A-ZĐ]\w*|và|của|thông|tin|sinh|viên))+")
+SCHOOL_RE = re.compile(r"Trường\s+Đại\s+học(?:\s+Thăng\s+Long)?|Đại\s+học\s+Thăng\s+Long|Thăng\s+Long", re.I)
+QUOTED_RE = re.compile(r"[“\"'‘][^”\"'’]{1,80}[”\"'’]")
+
+
+def name_candidates(question: str, nganh: list[str]) -> list[str]:
+    """Cụm viết hoa nghi là tên người, sau khi bỏ: Trường Đại học…, tên ngành (nganh.yaml), tên đơn vị, tên học phần trong ngoặc kép."""
+    t = question
+    for n in nganh:
+        t = re.sub(re.escape(n), " ", t, flags=re.I)
+    for rx in (SCHOOL_RE, UNIT_RE, QUOTED_RE):
+        t = rx.sub(" ", t)
+    return [m.group(0) for m in G.NAME_RE.finditer(t) if not any(x.lower() in m.group(0).lower() for x in G.SAFE_NAMES)]
+
+
+def _norm_cmp(s: str) -> str:
+    """Chuẩn hóa để so nội dung: chữ thường, bỏ dấu câu, bỏ số 0 đứng đầu, gộp khoảng trắng."""
+    s = unicodedata.normalize("NFC", s).lower().replace("kì", "kỳ").replace("kí", "ký")
+    s = re.sub(r"[^\w\s]|_", " ", s)
+    s = re.sub(r"\b0+(\d)", r"\1", s)
+    return " ".join(s.split())
+
+
+def version_diff(q: dict, versions: dict[str, str]) -> tuple[bool, str]:
+    """(khác thật?, đoạn khác nhau của từng cặp phiên bản) từ các span của câu ask_clarify."""
+    import difflib
+    from itertools import combinations
+    name = {d: y for y, d in versions.items()}
+    parts = [(name.get(e["doc_id"], e["doc_id"][-6:]), _norm_cmp(e["quote"])) for e in q.get("expected") or []]
+    diffs, differ = [], False
+    for (la, a), (lb, b) in combinations(parts, 2):
+        if a == b:
+            diffs.append(f"{la} = {lb}: giống nhau sau chuẩn hóa")
+            continue
+        differ = True
+        wa, wb = a.split(), b.split()
+        segs = []
+        for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, wa, wb, autojunk=False).get_opcodes():
+            if tag != "equal":
+                segs.append(f"[{la}] '{' '.join(wa[i1:i2])[:120]}' ↔ [{lb}] '{' '.join(wb[j1:j2])[:120]}'")
+        diffs.append(f"{la} vs {lb}: " + " | ".join(segs[:6]) + (f" (+{len(segs) - 6} chỗ)" if len(segs) > 6 else ""))
+    return differ, "\n".join(diffs)
+
+
+def span_context(e: dict, pad: int = 300) -> tuple[str, bool]:
+    """300 ký tự trước + span (đặt trong 【】) + 300 ký tự sau; span bảng kèm dòng header của bảng."""
+    try:
+        t = T.load_doc_text(e["doc_id"])
+    except OSError:
+        return e["quote"], False
+    s0, e0 = e["char_start"], e["char_end"]
+    body = f"{t[max(0, s0 - pad):s0]}【{t[s0:e0]}】{t[e0:e0 + pad]}"
+    is_table = t[s0:e0].lstrip().startswith("|")
+    if is_table:
+        before = t[:s0].split(chr(10))[:-1]                 # các dòng đứng trước dòng chứa span
+        k = len(before)
+        while k > 0 and before[k - 1].lstrip().startswith("|"):
+            k -= 1
+        hdr = before[k] if k < len(before) else ""         # dòng đầu của bảng chứa span
+        if hdr:
+            body = f"[Header bảng] {hdr}" + chr(10) + body
+    return body, is_table
 
 
 def doc_label(meta: dict, doc_id: str) -> tuple[str, str]:
@@ -117,8 +181,9 @@ def checks_for(q: dict, meta: dict, versions: dict[str, str], nganh: list[str]) 
         exp = _version_name(want_year) if want_year else f"tài liệu áp dụng khóa {k}"
         out.append(("phien_ban", f"Kiểm span đúng phiên bản: khóa {k} → {exp}; span hiện thuộc {' + '.join(dict.fromkeys(have))}: {'ĐÚNG' if ok else 'SAI'}"))
     if "co_the_co_ten_rieng" in q.get("flags", []):
-        cand = [x.group(0) for x in G.NAME_RE.finditer(q["question"]) if not any(s.lower() in x.group(0).lower() for s in G.SAFE_NAMES)]
-        out.append(("ten_rieng", f"Kiểm tên riêng: '{'; '.join(cand) or '(không xác định cụm)'}' — giữ nếu là ngành/trường/đơn vị, loại nếu là người"))
+        cand = name_candidates(q["question"], nganh)
+        if cand:
+            out.append(("ten_rieng", f"Kiểm tên riêng: '{'; '.join(cand)}' — giữ nếu là ngành/trường/đơn vị, loại nếu là người"))
     if "ctdt_vlm" in q.get("flags", []) and ex:
         pg = sorted({_span_page(e["doc_id"], e["char_start"]) for e in ex} - {None})
         out.append(("vlm", f"Đối chiếu số tín chỉ/mã môn/tiên quyết với bảng (trang {', '.join(map(str, pg)) or '?'})"))
@@ -129,9 +194,9 @@ def checks_for(q: dict, meta: dict, versions: dict[str, str], nganh: list[str]) 
     if beh == "refuse":
         out.append(("refuse", "Chạy thử retrieval trong UI; xác nhận kho không có câu trả lời"))
     if beh == "ask_clarify_or_multi_version":
-        nsets = {e["doc_id"][-6:]: sorted(set(re.findall(r"\d+(?:[.,]\d+)*", e["quote"]))) for e in ex}
-        nsets = {k: v for k, v in nsets.items() if v}
-        out.append(("ask_clarify", f"Xác nhận nội dung khác nhau giữa các phiên bản: {q.get('answer_ref', '')[:220]}" + (f" (số trong span: {nsets})" if nsets else "")))
+        differ, detail = version_diff(q, versions)
+        out.append(("ask_clarify", f"Xác nhận nội dung khác nhau giữa các phiên bản: khac_that={'có' if differ else 'không'}"
+                    + ("" if differ else " (giống nhau sau chuẩn hóa → cân nhắc Loại)")))
     if (q.get("lexical_overlap") or 0) > 0.6:
         out.append(("overlap", f"Trùng từ cao ({q['lexical_overlap']}): cân nhắc diễn đạt lại"))
     if beh == "answer":
@@ -154,13 +219,22 @@ def build_rows(questions: list[dict], meta: dict, statuses=("pending", "unsure")
             continue
         chk, title, ver = checks_for(q, meta, versions, nganh)
         ex = q.get("expected") or []
-        span = " ⏐ ".join(e["quote"].replace("\n", " ") for e in ex)
+        span = "\n---\n".join(e["quote"] for e in ex)
+        ctxs = [span_context(e) for e in ex]
+        ngu = "\n=====\n".join(c for c, _ in ctxs)
+        if len(ngu) > 32000:
+            ngu = ngu[:32000] + "\n[...cắt vì giới hạn ô Excel]"
         did = ex[0]["doc_id"] if ex else f"zz_{q.get('oos_kind', '')}"
+        differ, detail = version_diff(q, versions) if q["expected_behavior"] == "ask_clarify_or_multi_version" else (None, "")
+        flags = [f for f in q.get("flags", []) if f != "co_the_co_ten_rieng" or any(k == "ten_rieng" for k, _ in chk)]
         rows.append({"buoi": buoi_of(q), "id": q["id"], "doc_type": q["doc_type"], "type": q["type"], "expected_behavior": q["expected_behavior"],
                      "khoa": (q.get("user_ctx") or {}).get("khoa", ""), "cau_hoi": q["question"], "cau_tra_loi_tham_chieu": q.get("answer_ref", ""),
-                     "ten_van_ban": title, "phien_ban": ver, "trich_doan_span": span[:297] + "..." if len(span) > 300 else span,
-                     "lexical_overlap": q.get("lexical_overlap"), "co": ", ".join(q.get("flags", [])), "CAN_KIEM_TRA": "; ".join(c for _, c in chk),
-                     "quyet_dinh": "", "ghi_chu": "", "_kinds": [k for k, _ in chk], "_doc": did,
+                     "ten_van_ban": title, "phien_ban": ver, "trich_doan_span": span, "ngu_canh": ngu,
+                     "lexical_overlap": q.get("lexical_overlap"), "co": ", ".join(flags), "CAN_KIEM_TRA": "; ".join(c for _, c in chk),
+                     "khac_that": "" if differ is None else ("có" if differ else "không"), "doan_khac_nhau": detail,
+                     "quyet_dinh": "", "ghi_chu": "", "_kinds": [k for k, _ in chk], "_doc": did, "_nspan": len(ex), "_table": any(t for _, t in ctxs),
+                     "_spanlen": len(span), "_flag_old": "co_the_co_ten_rieng" in q.get("flags", []),
+                     "_deictic_old": bool(re.search(r"(?<!\w)(nêu trên|này|trên|văn bản|tài liệu|quyết định)(?!\w)", q["question"], re.I)),
                      "_vlm": 0 if "ctdt_vlm" in q.get("flags", []) else 1})
     rows.sort(key=lambda r: (r["buoi"], ORDER.index(r["doc_type"]) if r["doc_type"] in ORDER else 99 if r["buoi"] != 1 else 0, r["_vlm"] if r["doc_type"] == "ctdt" else 0,
                              r["_doc"], r["id"]))
@@ -221,7 +295,7 @@ def write_xlsx(rows: list[dict], path: Path) -> None:
     for r in rows:
         ws.append([r[c] for c in COLS])
     widths = {"buoi": 6, "stt": 5, "id": 12, "doc_type": 12, "type": 12, "expected_behavior": 14, "khoa": 6, "cau_hoi": 48, "cau_tra_loi_tham_chieu": 36,
-              "ten_van_ban": 34, "phien_ban": 26, "trich_doan_span": 52, "lexical_overlap": 9, "co": 22, "CAN_KIEM_TRA": 70, "quyet_dinh": 14, "ghi_chu": 28}
+              "ten_van_ban": 34, "phien_ban": 26, "trich_doan_span": 60, "ngu_canh": 70, "khac_that": 9, "doan_khac_nhau": 60, "lexical_overlap": 9, "co": 22, "CAN_KIEM_TRA": 70, "quyet_dinh": 14, "ghi_chu": 28}
     for i, c in enumerate(COLS, 1):
         ws.column_dimensions[get_column_letter(i)].width = widths[c]
     for cell in ws[1]:
