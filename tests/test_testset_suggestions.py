@@ -132,3 +132,45 @@ def test_multi_sheet_import_later_sheet_overrides_and_clear(store, tmp_path):
     with pytest.raises(ValueError, match="không có sheet"):
         store.import_suggestions(tmp_path / "m.xlsx", "x", "khong_co")
     assert store.clear_suggestions() == 1 and "suggestion" not in store.by_id("q1")
+
+
+def test_block_confirm_until_span_chosen_or_edited_and_bac_moi(store, tmp_path):
+    f = tmp_path / "s.csv"
+    write_csv(f, [{"id": "q2", "de_xuat": "Sửa", "user_ctx_bac_moi": "lien_thong", "ly_do": "CHỌN LẠI SPAN: span hiện tại sai; THÊM MỐC khóa"},
+                  {"id": "q3", "de_xuat": "Sửa", "user_ctx_bac_moi": "tien_si", "ly_do": "x"}],
+              COLS + ["user_ctx_bac_moi"])
+    r = store.import_suggestions(f, "chatbot")
+    assert [e["id"] for e in r["errors"]] == ["q3"]                      # bậc không hợp lệ
+    sg = store.by_id("q2")["suggestion"]
+    assert sg["bat_chon_span"] and sg["canh_bao"] == ["CHỌN LẠI SPAN", "THÊM MỐC"]
+    with pytest.raises(ValueError, match="CHỌN"):
+        store.apply_suggestion("q2", "Lan")                              # span chưa sửa so với lúc nhập
+    assert store.by_id("q2")["review"]["status"] == "pending"
+    with pytest.raises(ValueError, match="chưa có span"):
+        store.apply_suggestion("q2", "Lan", expected=[])
+    e = store.by_id("q2")["expected"][0]
+    res = store.apply_suggestion("q2", "Lan", expected=[{"doc_id": e["doc_id"], "char_start": e["char_start"], "char_end": e["char_end"] - 3}])
+    assert res["status"] == "edited" and store.by_id("q2")["user_ctx"]["bac_dao_tao"] == "lien_thong"
+
+
+def test_auto_checks_flag_student_list_tables_and_duplicate_docs(tmp_path, monkeypatch):
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "drive-1ICvAA.txt").write_text("Thông báo\n| STT | Họ tên |\n|---|---|\n| 1 | Nguyễn Văn A |\n", encoding="utf-8")
+    (docs / "old.txt").write_text("Lịch\n| Ca 4 | 13h30 |\n", encoding="utf-8")
+    (docs / "new.txt").write_text("Lịch mới\nGhi chú\n| Ca 4 | 13h30 |\n", encoding="utf-8")
+    monkeypatch.setattr(T, "DOCS_DIR", docs)
+    T.clear_doc_cache()
+    t1 = (docs / "drive-1ICvAA.txt").read_text(encoding="utf-8")
+    t2 = (docs / "old.txt").read_text(encoding="utf-8")
+    sp = lambda d, t, a: {"doc_id": d, "char_start": t.index(a), "char_end": t.index(a) + len(a), "quote": a}  # noqa: E731
+    rows = [T.new_question(id="a", expected=[sp("drive-1ICvAA", t1, "| 1 | Nguyễn Văn A |")]), T.new_question(id="b", expected=[sp("drive-1ICvAA", t1, "Thông báo")]),
+            T.new_question(id="c", expected=[sp("old", t2, "| Ca 4 | 13h30 |")]), T.new_question(id="d", expected=[sp("old", t2, "Lịch")])]
+    T.save_questions(rows, tmp_path / "q.jsonl")
+    st = U.Store(tmp_path / "q.jsonl", tmp_path / "log.jsonl", tmp_path / "ui", docs_dir=docs, doc_meta={})
+    rep = st.run_auto_checks({"danh_sach_sv_prefixes": ["drive-1ICv"], "trung_voi": [{"bo": "old", "giu": "new"}]})
+    assert rep["danh_sach_sv"] == ["a"] and rep["chuyen_span"] == ["c", "d"] or rep["chuyen_span"] == ["c"]
+    c = st.by_id("c")["auto_check"]["chuyen_span"][0]["den"]
+    assert c["doc_id"] == "new" and c["quote"] == "| Ca 4 | 13h30 |"
+    assert "auto_check" not in st.by_id("b") and st.by_id("a")["review"]["status"] == "pending"   # chỉ báo, không đổi gì
+    T.clear_doc_cache()

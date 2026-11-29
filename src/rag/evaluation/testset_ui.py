@@ -38,6 +38,8 @@ def slug(s: str) -> str:
 ACTION_MAP = {"chấp nhận": "accept", "chap nhan": "accept", "accept": "accept", "sửa": "edit", "sua": "edit", "edit": "edit", "loại": "reject", "loai": "reject",
               "reject": "reject", "không chắc": "unsure", "khong chac": "unsure", "unsure": "unsure"}
 ACTION_COLS = ("de_xuat", "de_xuat_cuoi", "de_xuat_chatbot")
+BAC_OK = {"dai_hoc", "lien_thong", "vua_lam_vua_hoc", "sau_dai_hoc", "ngan_han"}
+WARN_KEYS = ("CHỌN LẠI SPAN", "CHỌN SPAN", "KIỂM SPAN", "THÊM MỐC")
 KEEP = {"", "(giữ nguyên)", "giữ nguyên", "-", "none", "nan"}
 
 
@@ -55,9 +57,11 @@ def read_tables(path: Path, sheet: str | None = None) -> list[tuple[str, list[di
     elif sheet == "all":
         sheets = wb.worksheets
     else:
-        if sheet not in wb.sheetnames:
-            raise ValueError(f"không có sheet '{sheet}' (có: {wb.sheetnames})")
-        sheets = [wb[sheet]]
+        names = [x.strip() for x in sheet.split(",") if x.strip()]   # "A,B,C": đọc theo thứ tự này, sheet sau ghi đè sheet trước
+        miss = [n for n in names if n not in wb.sheetnames]
+        if miss:
+            raise ValueError(f"không có sheet {miss} (có: {wb.sheetnames})")
+        sheets = [wb[n] for n in names]
     out = []
     for ws in sheets:
         it = ws.iter_rows(values_only=True)
@@ -99,7 +103,16 @@ def parse_suggestion(row: dict, source: str) -> dict:
             sg["user_ctx_khoa_moi"] = int(float(kh))
         except ValueError:
             raise ValueError(f"user_ctx_khoa_moi không phải số: '{kh}'") from None
-    if not col and not any(sg[k] for k in ("cau_hoi_moi", "dap_an_moi", "expected_behavior_moi")) and sg["user_ctx_khoa_moi"] is None:
+    bac = (row.get("user_ctx_bac_moi") or "").strip()
+    if bac.lower() in KEEP:
+        bac = ""
+    if bac and bac not in BAC_OK:
+        raise ValueError(f"user_ctx_bac_moi không hợp lệ: '{bac}' (một trong {sorted(BAC_OK)})")
+    sg["user_ctx_bac_moi"] = bac
+    up = sg["ly_do"].upper()
+    sg["canh_bao"] = [k for k in WARN_KEYS if k in up]
+    sg["bat_chon_span"] = any(k in up for k in ("CHỌN SPAN", "CHỌN LẠI SPAN"))
+    if not col and not any(sg[k] for k in ("cau_hoi_moi", "dap_an_moi", "expected_behavior_moi", "user_ctx_bac_moi")) and sg["user_ctx_khoa_moi"] is None:
         raise ValueError("dòng trống: không có đề xuất và không có trường *_moi")
     return sg
 
@@ -248,6 +261,15 @@ class Store:
             if ctx != r.get("user_ctx"):
                 r["user_ctx"] = ctx
                 changed.append("user_ctx")
+        if p.get("bac_dao_tao"):
+            if p["bac_dao_tao"] not in BAC_OK:
+                raise ValueError("bac_dao_tao không hợp lệ")
+            ctx = dict(r.get("user_ctx") or {})
+            if ctx.get("bac_dao_tao") != p["bac_dao_tao"]:
+                ctx["bac_dao_tao"] = p["bac_dao_tao"]
+                r["user_ctx"] = ctx
+                if "user_ctx" not in changed:
+                    changed.append("user_ctx")
         if "expected" in p:
             new = [T.fix_span(e, self.docs_dir) for e in p["expected"]]
             for e in new:
@@ -332,6 +354,7 @@ class Store:
                     out["errors"].append({"id": qid, "dong": i, "sheet": sheet_name, "loi": str(e)})
                     continue
                 sug["override"] = override_src or bool((row.get("ghi_de") or "").strip())
+                sug["span_baseline"] = [[e["doc_id"], e["char_start"], e["char_end"]] for e in r.get("expected") or []]
                 old = r.get("suggestion")
                 if old and old.get("override") and not sug["override"]:
                     out["kept_override"] += 1
@@ -361,7 +384,51 @@ class Store:
                 self._log({"reviewer": self.reviewer, "action": "clear_suggestions", "source": source, "n": n})
         return n
 
-    def apply_suggestion(self, qid: str, reviewer: str, note: str = "") -> dict:
+    def run_auto_checks(self, acfg: dict) -> dict:
+        """Hai kiểm tra tự động, CHỈ báo + ghi `auto_check` vào câu (không đổi nội dung/trạng thái/đề xuất):
+        a. span nằm trong BẢNG của thông báo có danh sách sinh viên (dữ liệu cá nhân) => nên Loại;
+        b. span thuộc tài liệu sắp thành trung_voi => tìm cùng quote trong bản còn giữ và đề xuất span mới."""
+        prefixes = tuple(acfg.get("danh_sach_sv_prefixes") or [])
+        dup = {x["bo"]: x["giu"] for x in acfg.get("trung_voi") or []}
+        rep = {"danh_sach_sv": [], "chuyen_span": [], "khong_tim_thay": [], "da_la_loai": []}
+        with self.lock:
+            self._fresh()
+            for r in self.rows:
+                ac: dict = {}
+                spans = r.get("expected") or []
+                hit_sv = []
+                for e in spans:
+                    if e["doc_id"].startswith(prefixes) if prefixes else False:
+                        t = T.load_doc_text(e["doc_id"], self.docs_dir)
+                        line = t[t.rfind("\n", 0, e["char_start"]) + 1:]
+                        if line.lstrip().startswith("|"):
+                            hit_sv.append(e["doc_id"])
+                if hit_sv:
+                    ac["loai_danh_sach_sv"] = {"doc_ids": sorted(set(hit_sv)), "de_xuat": "Loại", "ly_do": "span nằm trong bảng danh sách sinh viên (dữ liệu cá nhân)"}
+                    rep["danh_sach_sv"].append(r["id"])
+                    if (r.get("suggestion") or {}).get("action") == "reject":
+                        rep["da_la_loai"].append(r["id"])
+                moves = []
+                for e in spans:
+                    if e["doc_id"] in dup:
+                        keep = dup[e["doc_id"]]
+                        loc = T.locate_quote(T.load_doc_text(keep, self.docs_dir), e["quote"], None, 0.9)
+                        new = None
+                        if loc["method"] != "none":
+                            new = T.fix_span({"doc_id": keep, "char_start": loc["char_start"], "char_end": loc["char_end"]}, self.docs_dir)
+                            new = {k: new[k] for k in ("doc_id", "char_start", "char_end", "quote")}
+                        moves.append({"tu": {k: e[k] for k in ("doc_id", "char_start", "char_end")}, "den": new, "cach_khop": loc["method"], "diem": loc["score"]})
+                if moves:
+                    ac["chuyen_span"] = moves
+                    (rep["chuyen_span"] if all(m["den"] for m in moves) else rep["khong_tim_thay"]).append(r["id"])
+                if ac:
+                    r["auto_check"] = ac
+                else:
+                    r.pop("auto_check", None)
+            self.save()
+        return rep
+
+    def apply_suggestion(self, qid: str, reviewer: str, note: str = "", expected: list | None = None) -> dict:
         """"Xác nhận đề xuất": áp dụng đề xuất của câu (sửa câu hỏi/đáp án/hành vi/khóa, rồi chấp nhận/sửa/loại/không chắc)."""
         with self.lock:
             self._fresh()
@@ -369,6 +436,10 @@ class Store:
             sg = r.get("suggestion")
             if not sg:
                 raise ValueError("câu này không có đề xuất")
+            eff = [[e["doc_id"], e["char_start"], e["char_end"]] for e in (expected if expected is not None else r.get("expected") or [])]
+            if sg.get("bat_chon_span") and (not eff or eff == sg.get("span_baseline")):
+                raise ValueError("Đề xuất này yêu cầu CHỌN/CHỌN LẠI SPAN: " + ("chưa có span nào" if not eff else "span chưa được sửa so với lúc nhập")
+                                 + ". Chọn span trên văn bản (kéo chuột) rồi mới xác nhận.")
             p: dict = {"note": note or f"đề xuất {sg['source']}: {sg.get('ly_do', '')}"[:300]}
             if sg.get("cau_hoi_moi"):
                 p["question"] = sg["cau_hoi_moi"]
@@ -378,6 +449,10 @@ class Store:
                 p["expected_behavior"] = sg["expected_behavior_moi"]
             if sg.get("user_ctx_khoa_moi") is not None:
                 p["khoa"] = sg["user_ctx_khoa_moi"]
+            if sg.get("user_ctx_bac_moi"):
+                p["bac_dao_tao"] = sg["user_ctx_bac_moi"]
+            if expected is not None:
+                p["expected"] = [{"doc_id": e["doc_id"], "char_start": e["char_start"], "char_end": e["char_end"]} for e in expected]
             if sg["action"] == "reject":
                 p["reason"] = "khac"
                 p["note"] = sg.get("ly_do") or p["note"]
@@ -545,7 +620,7 @@ def make_handler(store: Store):
                 if self.path == "/api/review":
                     return self._json(200, store.review(p["id"], p["action"], who, p))
                 if self.path == "/api/suggestion/apply":
-                    return self._json(200, store.apply_suggestion(p["id"], who, p.get("note", "")))
+                    return self._json(200, store.apply_suggestion(p["id"], who, p.get("note", ""), p.get("expected")))
                 if self.path == "/api/add":
                     return self._json(200, store.add_human(who, p))
                 if self.path == "/api/probe":
@@ -640,7 +715,7 @@ function viewQ(d){const q=cur;const oos=q.expected_behavior==='refuse';
  ${oos?'':`<div class="hint">Câu trả lời tham chiếu</div><textarea id="q_a" rows="2">${esc(q.answer_ref)}</textarea>`}
  <div class="row">Loại <select id="q_t">${d.types.map(t=>`<option ${t===q.type?'selected':''}>${t}</option>`).join('')}</select> Khóa (user_ctx) <input id="q_k" size="3" value="${q.user_ctx&&q.user_ctx.khoa||''}">
  Hành vi <select id="q_b">${['answer','refuse','ask_clarify_or_multi_version'].map(t=>`<option ${t===q.expected_behavior?'selected':''}>${t}</option>`).join('')}</select>${q.oos_kind?`<span class="chip">${esc(q.oos_kind)}</span>`:''}</div>
- ${sugUI(q)}${oos?probeUI():spansUI()}
+ ${sugUI(q)}${autoUI(q)}${oos?probeUI():spansUI()}
  <div class="row">${(q.flags||[]).includes('kien_thuc_chung')?'<label><input type="checkbox" id="x_kt"> xác nhận KHÔNG phải kiến thức chung</label>':''}${(q.flags||[]).includes('co_the_co_ten_rieng')?'<label><input type="checkbox" id="x_ten"> xác nhận không có tên người thật</label>':''}</div>
  <div class="row"><button class="b ok" id="a_ok">Chấp nhận (A)</button><button class="b pri" id="a_ed">Lưu bản sửa (E)</button><select id="rs">${Object.entries(d.reasons).map(([k,v])=>`<option value="${k}">${esc(v)}</option>`).join('')}</select><button class="b bad" id="a_rj">Loại (R)</button><button class="b" id="a_un">Không chắc (U)</button>
  <input id="note" size="30" placeholder="ghi chú" value="${esc(q.review.note||'')}"><button class="b" id="a_pv">◀ K</button><button class="b" id="a_nx">J ▶</button></div></div>
@@ -648,11 +723,18 @@ function viewQ(d){const q=cur;const oos=q.expected_behavior==='refuse';
  <div class="hint">Kéo chuột chọn đoạn trên văn bản, rồi bấm nút bên dưới.</div><div id="doc"></div></div>`}`;
  $('a_ok').onclick=()=>act('accept');$('a_ed').onclick=()=>act('edit');$('a_rj').onclick=()=>act('reject');$('a_un').onclick=()=>act('unsure');$('a_nx').onclick=()=>go(1);$('a_pv').onclick=()=>go(-1);
  if(oos){$('pr').onclick=probe}else{drawDoc();bindSel()}}
+function autoUI(q){const a=q.auto_check;if(!a)return'';let h='';
+ if(a.loai_danh_sach_sv)h+=`<div><b style="color:#cf222e">Tự động: nên LOẠI</b> — ${esc(a.loai_danh_sach_sv.ly_do)}</div>`;
+ if(a.chuyen_span){const ok=a.chuyen_span.every(m=>m.den);h+=`<div><b style="color:#9a6700">Tự động: span thuộc tài liệu sắp bị loại (trùng)</b> — ${ok?'đã tìm thấy cùng đoạn ở bản còn giữ':'<span class="err">không tìm thấy cùng đoạn ở bản còn giữ</span>'}`+
+  a.chuyen_span.map(m=>m.den?`<div class="spanrow"><span>${esc(m.den.doc_id.slice(0,14))} [${m.den.char_start}-${m.den.char_end}] (${esc(m.cach_khop)})</span><q>${esc(m.den.quote.slice(0,200))}</q></div>`:'').join('')+(ok?`<button class="b" onclick="useAutoSpan()">Dùng span đề xuất (chưa lưu)</button>`:'')+'</div>'}
+ return `<div class="card" style="background:#ffebe9">${h}<div class="hint">Chỉ báo, không tự sửa.</div></div>`}
+window.useAutoSpan=()=>{const a=cur.auto_check.chuyen_span;const olds=a.map(m=>m.tu.doc_id+':'+m.tu.char_start);cur.expected=cur.expected.filter(e=>!olds.includes(e.doc_id+':'+e.char_start)).concat(a.map(m=>m.den));
+ flash('Đã đặt span mới vào danh sách (chưa lưu): bấm Lưu bản sửa (E) hoặc Xác nhận đề xuất');if($('spans'))refreshSpans()};
 function sugUI(q){const g=q.suggestion;if(!g)return'';const n={accept:'Chấp nhận',edit:'Sửa',reject:'Loại',unsure:'Không chắc'};
  const f=[g.cau_hoi_moi&&`câu hỏi → ${esc(g.cau_hoi_moi)}`,g.dap_an_moi&&`đáp án → ${esc(g.dap_an_moi)}`,g.expected_behavior_moi&&`hành vi → <b>${esc(g.expected_behavior_moi)}</b>`,g.user_ctx_khoa_moi!=null&&`khóa → <b>${g.user_ctx_khoa_moi}</b>`].filter(Boolean);
- return `<div class="card" style="background:#fff8e1"><b>Đề xuất từ ${esc(g.source)}${g.override?' (ghi đè)':''}: ${n[g.action]}</b>${g.applied_by?` <span class="chip">đã xác nhận bởi ${esc(g.applied_by)}</span>`:''}<br>${f.join('<br>')}<div class="hint">${esc(g.ly_do||'')}</div>
+ return `<div class="card" style="background:#fff8e1"><b>Đề xuất từ ${esc(g.source)}${g.override?' (ghi đè)':''}: ${n[g.action]}</b>${g.applied_by?` <span class="chip">đã xác nhận bởi ${esc(g.applied_by)}</span>`:''}<br>${f.join('<br>')}${(g.canh_bao||[]).length?`<div style="color:#cf222e;font-weight:700;font-size:15px">⚠ ${g.canh_bao.map(esc).join(' · ')}${g.bat_chon_span?' — phải chọn/sửa span trước khi Xác nhận':''}</div>`:''}<div class="${(g.canh_bao||[]).length?'':'hint'}">${esc(g.ly_do||'')}</div>${g.user_ctx_bac_moi?`<br>bậc → <b>${esc(g.user_ctx_bac_moi)}</b>`:''}
  <button class="b ok" onclick="applySug()">Xác nhận đề xuất</button> <span class="hint">(áp dụng đề xuất; hoặc tự quyết bằng các nút bên dưới)</span></div>`}
-window.applySug=async()=>{const r=await api('/api/suggestion/apply',{id:cur.id,reviewer:$('who').value,note:$('note').value});if(!r.ok)return flash(r.loi,1);flash('Đã xác nhận đề xuất: '+r.status);window._scrolled=0;await loadQueue(idx)};
+window.applySug=async()=>{const r=await api('/api/suggestion/apply',{id:cur.id,reviewer:$('who').value,note:$('note').value,expected:(cur.expected||[]).map(e=>({doc_id:e.doc_id,char_start:e.char_start,char_end:e.char_end}))});if(!r.ok)return flash(r.loi,1);flash('Đã xác nhận đề xuất: '+r.status);window._scrolled=0;await loadQueue(idx)};
 function spansUI(){const ex=cur.expected||[];return `<div class="hint">Span đáp án (${ex.length})</div><div id="spans">${ex.map((e,i)=>spanRow(e,i)).join('')||'<span class="err">chưa có span</span>'}</div>
  <div class="row"><button class="b" id="s_add">+ Thêm vùng chọn làm span mới</button><button class="b" id="s_rep" disabled>Thay span đang chọn bằng vùng chọn</button><span id="selinfo" class="hint">chưa chọn vùng</span></div>`}
 function spanRow(e,i){return `<div class="spanrow" data-i="${i}"><b>#${i+1}</b><span>${esc(e.doc_id.slice(0,14))} [${e.char_start}-${e.char_end}]</span><q>${esc((e.quote||'').slice(0,220))}</q><button class="b" onclick="pickSpan(${i})">chọn</button><button class="b" onclick="delSpan(${i})">xóa</button></div>`}

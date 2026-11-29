@@ -21,7 +21,8 @@ def main() -> None:
     ap.add_argument("--no-browser", action="store_true")
     ap.add_argument("--import-suggestions", metavar="FILE", help="nhập đề xuất từ .xlsx/.csv (cột id, de_xuat, cau_hoi_moi, dap_an_moi, expected_behavior_moi, user_ctx_khoa_moi, ly_do) rồi thoát; KHÔNG đổi trạng thái duyệt")
     ap.add_argument("--sheet", default=None, help='sheet của file .xlsx: tên sheet, "all" = mọi sheet (sheet sau ghi đè sheet trước); mặc định sheet đầu')
-    ap.add_argument("--clear-suggestions", nargs="?", const="*", metavar="SOURCE", help="xóa đề xuất chưa xác nhận (của SOURCE, hoặc tất cả) rồi thoát")
+    ap.add_argument("--clear-suggestions", action="store_true", help="xóa đề xuất chưa xác nhận của --source (không có --source: tất cả) rồi thoát")
+    ap.add_argument("--auto-checks", action="store_true", help="chạy 2 kiểm tra tự động (danh sách sinh viên; tài liệu sắp trùng) - chỉ báo, ghi auto_check, không sửa")
     ap.add_argument("--source", default="", help="tên nguồn đề xuất, ví dụ chatbot (bắt buộc khi nhập); nguồn chứa 'ghi_de' ghi đè nguồn khác")
     a = ap.parse_args()
     k, n = (int(x) for x in a.shard.split("/"))
@@ -29,8 +30,15 @@ def main() -> None:
         raise SystemExit("--shard phải dạng K/N với 1 <= K <= N")
     store = U.default_store(a.reviewer, (k, n), Path(a.file) if a.file else None)
     if a.clear_suggestions:
-        n = store.clear_suggestions(None if a.clear_suggestions == "*" else a.clear_suggestions)
-        print(f"Đã xóa {n} đề xuất chưa xác nhận")
+        n = store.clear_suggestions(a.source or None)
+        print(f"Đã xóa {n} đề xuất chưa xác nhận" + (f" của nguồn '{a.source}'" if a.source else " (mọi nguồn)"))
+        return
+    if a.auto_checks:
+        from rag.evaluation import testset as T
+        rep = store.run_auto_checks(T.testset_config()["auto_checks"])
+        print(f"a. span trong bảng danh sách sinh viên (nên Loại): {len(rep['danh_sach_sv'])} câu: {rep['danh_sach_sv']}")
+        print(f"   trong đó đề xuất hiện tại đã là Loại: {len(rep['da_la_loai'])}; chưa là Loại: {sorted(set(rep['danh_sach_sv']) - set(rep['da_la_loai']))}")
+        print(f"b. span thuộc tài liệu sắp trung_voi: tìm thấy ở bản còn giữ {len(rep['chuyen_span'])} câu: {rep['chuyen_span']}; không tìm thấy {len(rep['khong_tim_thay'])} câu: {rep['khong_tim_thay']}")
         return
     if a.import_suggestions:
         if not a.source:
