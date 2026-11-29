@@ -440,7 +440,9 @@ def summary_md(run: dict, summ: list[dict], lat: list[dict], extra: dict) -> str
     if extra.get("decision"):
         d = extra["decision"]
         L += ["## Quyết định trên dev", "",
-              f"- **Mặc định: c2 + hybrid, không rerank.** Rerank (ONNX int8, n_rerank 10) không làm Recall@budget tăng ({d['budget_hybrid']} → {d['budget_rerank']}) mà thêm khoảng {d['extra_s']} giây mỗi câu (p50 {d['p50_hybrid']} s → {d['p50_rerank']} s).",
+              (f"- **Mặc định: c2 + hybrid, không rerank.** Rerank (ONNX int8, n_rerank 10) không làm Recall@budget tăng ({d['budget_hybrid']} → {d['budget_rerank']}) mà thêm khoảng {d['extra_s']} giây mỗi câu (p50 {d['p50_hybrid']} s → {d['p50_rerank']} s)."
+               if float(d["budget_rerank"]) <= float(d["budget_hybrid"]) else
+               f"- **Mặc định: c2 + hybrid, không rerank.** Rerank (ONNX int8, n_rerank 10) chỉ tăng Recall@budget {d['budget_hybrid']} → {d['budget_rerank']} (+{float(d['budget_rerank']) - float(d['budget_hybrid']):.3f}, chênh lệch nhỏ trên {run['n_questions']} câu dev) mà thêm khoảng {d['extra_s']} giây mỗi câu (p50 {d['p50_hybrid']} s → {d['p50_rerank']} s)."),
               "- **C3 giữ làm ablation**, không là mặc định.",
               f"- **Cổng từ chối:** refuse nếu max_dense_cosine < {d['th_dense']:.4f} HOẶC max_bm25 < {d['th_bm25']:.4f} (c2 / hybrid). Kết quả trên dev: refuse_correct {fmt(d['or_correct'])}, refuse_wrong {fmt(d['or_wrong'])}.",
               "- Các lựa chọn trên chốt từ DEV; tập test chỉ chạy một lần cuối.", ""]

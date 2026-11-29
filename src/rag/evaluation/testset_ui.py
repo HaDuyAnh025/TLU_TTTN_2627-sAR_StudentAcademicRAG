@@ -163,8 +163,9 @@ class Store:
         return n <= 1 or i % n == k - 1 or r.get("review", {}).get("reviewer") == self.reviewer and r.get("created_by") == "human"
 
     # ---------------------------------------------------------- hàng đợi
-    def queue(self, mode: str = "llm", doc_type: str = "", status: str = "pending") -> list[dict]:
-        """mode: llm (câu in_scope do LLM/người viết) | oos (ngoài phạm vi) | all. status: pending|all|<trạng thái>."""
+    def queue(self, mode: str = "llm", doc_type: str = "", status: str = "pending", q: str = "") -> list[dict]:
+        """mode: llm (câu in_scope do LLM/người viết) | oos (ngoài phạm vi) | all. status: pending|all|sug (có đề xuất chưa áp dụng)|<trạng thái>.
+        q: tìm theo id hoặc chữ trong câu hỏi; có q thì bỏ lọc mode và status (tìm trong mọi câu)."""
         with self.lock:
             self._fresh()
             out = []
@@ -174,14 +175,25 @@ class Store:
                 if not self._mine(pos, r):
                     continue
                 oos = r["expected_behavior"] == "refuse"
-                if (mode == "oos") != oos and mode != "all":
+                ql = (q or "").strip().lower()
+                if ql:
+                    if ql not in r["id"].lower() and ql not in r["question"].lower():
+                        continue
+                    mode_, status_ = "all", "all"
+                else:
+                    mode_, status_ = mode, status
+                if (mode_ == "oos") != oos and mode_ != "all":
                     continue
                 if doc_type and r["doc_type"] != doc_type:
                     continue
                 st = r["review"]["status"]
-                if status == "pending" and st not in ("pending", "unsure"):
+                if status_ == "pending" and st not in ("pending", "unsure"):
                     continue
-                if status not in ("pending", "all") and st != status:
+                if status_ == "sug":
+                    sg = r.get("suggestion")
+                    if not sg or sg.get("applied_by"):
+                        continue
+                elif status_ not in ("pending", "all") and st != status_:
                     continue
                 out.append({"id": r["id"], "question": r["question"][:90], "status": st, "doc_type": r["doc_type"], "type": r["type"],
                             "flags": r.get("flags", []), "created_by": r["created_by"], "de_xuat": bool(r.get("suggestion"))})
@@ -650,7 +662,7 @@ def make_handler(store: Store):
                     return self._json(200, {"reviewer": store.reviewer, "progress": store.progress(), "types": TYPES, "reasons": REJECT_REASONS,
                                             "doc_types": sorted({m.get("doc_type") for m in store.meta().values() if m.get("in_scope")})})
                 if path == "/api/queue":
-                    return self._json(200, {"items": store.queue(g("mode", "llm"), g("doc_type"), g("status", "pending")), "progress": store.progress()})
+                    return self._json(200, {"items": store.queue(g("mode", "llm"), g("doc_type"), g("status", "pending"), g("q")), "progress": store.progress()})
                 if path == "/api/q":
                     return self._json(200, store.detail(g("id")))
                 if path == "/api/doc":
@@ -743,7 +755,7 @@ table{border-collapse:collapse}td,th{border:1px solid var(--bd);padding:3px 8px;
 <span>Người duyệt: <input id="who" size="16" placeholder="tên của bạn"></span><span id="prog" class="hint"></span><span class="hint">Phím: <kbd>A</kbd> chấp nhận <kbd>E</kbd> lưu sửa <kbd>R</kbd> loại <kbd>U</kbd> không chắc <kbd>J</kbd>/<kbd>K</kbd> sau/trước</span>
 <span id="msg"></span></header>
 <main id="m">
-<aside id="side"><div class="row"><select id="f_dt"><option value="">mọi doc_type</option></select><select id="f_st"><option value="pending">chưa duyệt</option><option value="all">tất cả</option><option value="accepted">accepted</option><option value="edited">edited</option><option value="rejected">rejected</option><option value="unsure">unsure</option></select></div><div id="list"></div></aside>
+<aside id="side"><div class="row"><select id="f_dt"><option value="">mọi doc_type</option></select><select id="f_st"><option value="pending">chưa duyệt</option><option value="all">tất cả</option><option value="sug">có đề xuất chưa áp dụng</option><option value="accepted">accepted</option><option value="edited">edited</option><option value="rejected">rejected</option><option value="unsure">unsure</option></select></div><div class="row"><input id="f_q" size="26" placeholder="tìm theo id hoặc chữ trong câu (vd q0089)"></div><div id="list"></div></aside>
 <section id="main"></section></main>
 <script>
 const $=id=>document.getElementById(id);let mode='llm',items=[],idx=-1,cur=null,docv=null,sel=null,repl=-1,state={};
@@ -753,11 +765,11 @@ function esc(s){return String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt
 async function init(){state=await api('/api/state');$('who').value=localStorage.getItem('who')||state.reviewer||'';if($('who').value)api('/api/user',{reviewer:$('who').value});
  for(const d of state.doc_types)$('f_dt').insertAdjacentHTML('beforeend',`<option>${esc(d)}</option>`);setMode('llm')}
 $('who').onchange=()=>{localStorage.setItem('who',$('who').value);api('/api/user',{reviewer:$('who').value})};
-for(const m of ['llm','oos','add','sum'])$('t_'+m).onclick=()=>setMode(m);$('f_dt').onchange=$('f_st').onchange=()=>loadQueue();
+for(const m of ['llm','oos','add','sum'])$('t_'+m).onclick=()=>setMode(m);$('f_dt').onchange=$('f_st').onchange=()=>loadQueue();$('f_q').oninput=()=>{clearTimeout(window._qt);window._qt=setTimeout(()=>loadQueue(),250)};
 async function setMode(m){mode=m;for(const x of ['llm','oos','add','sum'])$('t_'+x).classList.toggle('on',x===m);
  $('side').style.display=(m==='llm'||m==='oos')?'':'none';$('m').style.gridTemplateColumns=(m==='llm'||m==='oos')?'330px 1fr':'1fr';
  if(m==='llm'||m==='oos')await loadQueue();else if(m==='add')viewAdd();else viewSum()}
-async function loadQueue(keep){const r=await api(`/api/queue?mode=${mode}&doc_type=${encodeURIComponent($('f_dt').value)}&status=${$('f_st').value}`);items=r.items;const p=r.progress;
+async function loadQueue(keep){const r=await api(`/api/queue?mode=${mode}&doc_type=${encodeURIComponent($('f_dt').value)}&status=${$('f_st').value}&q=${encodeURIComponent($('f_q').value)}`);items=r.items;const p=r.progress;
  $('prog').textContent=`Của bạn: ${p.done}/${p.total} đã duyệt, ${p.pending} chưa, ${p.unsure} không chắc`;
  $('list').innerHTML=items.map((it,i)=>`<div class="it" data-i="${i}"><span class="badge ${it.status}">${it.status}</span><span class="badge">${esc(it.doc_type)}/${esc(it.type)}</span>${it.flags.length?'<span class="chip w">!</span>':''}${it.de_xuat?'<span class="chip">đề xuất</span>':''}<br>${esc(it.question)}</div>`).join('')||'<p class="hint">Hàng đợi trống.</p>';
  for(const e of $('list').querySelectorAll('.it'))e.onclick=()=>openIdx(+e.dataset.i);

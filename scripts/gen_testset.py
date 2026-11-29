@@ -77,6 +77,7 @@ def main() -> None:
     ap.add_argument("--merge", nargs="+", metavar="FILE")
     ap.add_argument("--stats", action="store_true")
     ap.add_argument("--freeze-dev", action="store_true", help="ghi data/eval/DEV_FROZEN.md (sha256 tập dev + số câu theo behavior x doc_type)")
+    ap.add_argument("--freeze-test", action="store_true", help="ghi data/eval/TESTSET_FROZEN.md (sha256 tập test + số câu theo nhóm LLM/human x behavior x doc_type); CHỈ ghi, không chạy test")
     ap.add_argument("--check", action="store_true", help="thống kê theo trạng thái/behavior/doc_type + kiểm tự động các câu còn dùng (chỉ đọc)")
     ap.add_argument("--checklist", action="store_true", help="xuất data/eval/review_checklist.xlsx + .md (không đổi review.status)")
     ap.add_argument("--skip-frozen-check", action="store_true", help="bỏ kiểm FROZEN.md mới (chỉ để thử)")
@@ -107,6 +108,31 @@ def main() -> None:
         lines += [f"| {b} | {d} | {n} |" for (b, d), n in sorted(fp["counts"].items())]
         lines += ["", "Id các câu dev: " + ", ".join(fp["ids"]), ""]
         out = Path(qpath).parent / "DEV_FROZEN.md"
+        out.write_text(chr(10).join(lines), encoding="utf-8")
+        print(f"Đã ghi {out}: {fp['n']} câu, sha256 {fp['sha256']}")
+        return
+    if a.freeze_test:
+        rows = T.load_questions(qpath)
+        fp = T.split_fingerprint(rows, "test")
+        by_id = {r["id"]: r for r in rows}
+        grp = lambda r: "human" if (r.get("created_by") == "human" or r.get("source") == "human") else "llm"  # noqa: E731
+        cnt: dict[tuple, int] = {}
+        for i in fp["ids"]:
+            r = by_id[i]
+            k = (grp(r), r["expected_behavior"], r["doc_type"])
+            cnt[k] = cnt.get(k, 0) + 1
+        tot: dict[str, int] = {}
+        for (g, _, _), n in cnt.items():
+            tot[g] = tot.get(g, 0) + n
+        lines = ["# TESTSET_FROZEN — tập câu test đã chốt (CHƯA chạy)", "",
+                 f"Ghi lúc {T.now()}. Tập test chỉ dùng để báo cáo (xem docs/eval_plan_final.md); không chọn hay chỉnh tham số theo kết quả test.", "",
+                 f"- Số câu test: **{fp['n']}** (LLM-sinh {tot.get('llm', 0)}, human {tot.get('human', 0)})",
+                 f"- sha256 (cùng cách tính với DEV_FROZEN.md, sắp theo id): `{fp['sha256']}`",
+                 f"- Quy tắc chia: configs/testset.yaml mục `split` (seed {cfg['seed']}); câu human toàn bộ vào test.", "",
+                 "| nhóm | expected_behavior | doc_type | số câu |", "|---|---|---|---|"]
+        lines += [f"| {g} | {b} | {d} | {n} |" for (g, b, d), n in sorted(cnt.items())]
+        lines += ["", "Id các câu test: " + ", ".join(fp["ids"]), ""]
+        out = Path(qpath).parent / "TESTSET_FROZEN.md"
         out.write_text(chr(10).join(lines), encoding="utf-8")
         print(f"Đã ghi {out}: {fp['n']} câu, sha256 {fp['sha256']}")
         return

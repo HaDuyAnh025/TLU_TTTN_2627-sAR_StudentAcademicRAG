@@ -184,3 +184,15 @@ def test_reject_suggestion_is_never_blocked_by_choose_span(store, tmp_path):
     store.import_suggestions(f, "nguoi_duyet_ghi_de")
     assert not store.by_id("q3")["suggestion"]["bat_chon_span"]
     assert store.apply_suggestion("q3", "Lan")["status"] == "rejected"
+
+
+def test_queue_search_by_id_and_filter_unapplied_suggestions(store):
+    store.review("q3", "reject", "Lan", {"reason": "khac"})
+    ids = lambda **kw: [x["id"] for x in store.queue(**kw)]  # noqa: E731
+    assert "q3" not in ids(status="pending") and ids(q="q3") == ["q3"] and ids(q="Q3", status="pending") == ["q3"]   # tìm theo id bỏ lọc trạng thái
+    assert ids(q="khóa 39") == ["q2"]                                                                                # tìm theo chữ trong câu hỏi
+    r = store.by_id("q4")
+    r["suggestion"] = {"source": "x", "action": "edit", "time": "t"}
+    store.by_id("q2")["suggestion"] = {"source": "x", "action": "edit", "time": "t", "applied_by": "Lan"}
+    store.save()
+    assert ids(status="sug") == ["q4"]
