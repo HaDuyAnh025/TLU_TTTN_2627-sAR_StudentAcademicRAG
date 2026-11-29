@@ -76,6 +76,7 @@ def main() -> None:
     ap.add_argument("--split", action="store_true")
     ap.add_argument("--merge", nargs="+", metavar="FILE")
     ap.add_argument("--stats", action="store_true")
+    ap.add_argument("--check", action="store_true", help="thống kê theo trạng thái/behavior/doc_type + kiểm tự động các câu còn dùng (chỉ đọc)")
     ap.add_argument("--checklist", action="store_true", help="xuất data/eval/review_checklist.xlsx + .md (không đổi review.status)")
     ap.add_argument("--skip-frozen-check", action="store_true", help="bỏ kiểm FROZEN.md mới (chỉ để thử)")
     ap.add_argument("--price-in", type=float, help="USD / 1 triệu token đầu vào (ghi đè configs/testset.yaml)")
@@ -93,6 +94,12 @@ def main() -> None:
         from rag.evaluation import review_checklist as RC
         r = RC.export(qpath, qpath.parent)
         print(f"Đã ghi {qpath.parent / 'review_checklist.xlsx'} (+ .md): {len(r['rows'])} câu; theo buổi: {dict(sorted(r['by_buoi'].items()))}")
+        return
+    if a.check:
+        import json as _json
+        from rag.evaluation import testset_checks as TC
+        rows = T.load_questions(qpath)
+        print(_json.dumps({"thong_ke": TC.stats(rows), "kiem_tra": TC.run_checks(rows, G.load_doc_meta())}, ensure_ascii=False, indent=1))
         return
     if a.stats:
         return print_stats(T.load_questions(qpath))

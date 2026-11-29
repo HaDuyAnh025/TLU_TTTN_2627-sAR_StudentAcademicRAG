@@ -54,7 +54,5 @@ paths:
 auto_checks:
   # tiền tố doc_id của 7 thông báo khóa luận NN Anh có bảng danh sách sinh viên (dữ liệu cá nhân): span nằm trong bảng => nên Loại
   danh_sach_sv_prefixes: [drive-1ICv, drive-1Yi9, drive-1mdly, drive-1lxq, drive-1z3o, drive-1rAU, drive-1hJO]
-  # tài liệu sắp thành trung_voi (bo) -> bản còn giữ (giu); suy ra theo cùng tiêu đề + ngày (bo = bản cũ hơn)
-  trung_voi:
-    - {bo: drive-12WtkNyqe_y9SvBBqwCsWWbIoLoLqzM1R, giu: drive-17bMrjGrwVLXTHx-0KgX2RmYvJ9mTAWnC}   # thông báo thi lại HK I 2025–2026: 22/10/2025 -> 29/10/2025
-    - {bo: drive-1o30k5qd3GiZLfRO6TP5-1WQg_z7LOqZw, giu: drive-1Z2ZGw9oFM8ocGQGnu6-baVOHXaaOeHxz}   # đổi lịch thi vượt cấp K37: 05/9/2024 -> 06/9/2024
+  # tài liệu sắp thành trung_voi -> bản giữ. Đã chốt ở FROZEN 2026-11-29 (doc_meta là nguồn đúng): cặp 1 (thi lại HK I 22/10 và 29/10) KHÔNG trùng, giữ cả hai; cặp 2 (K37 05/9->06/9) đã là trung_voi, không còn câu dùng.
+  trung_voi: []

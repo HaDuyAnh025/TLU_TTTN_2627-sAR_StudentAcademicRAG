@@ -20,6 +20,7 @@ def main() -> None:
     ap.add_argument("--port", type=int, default=8770)
     ap.add_argument("--no-browser", action="store_true")
     ap.add_argument("--import-suggestions", metavar="FILE", help="nhập đề xuất từ .xlsx/.csv (cột id, de_xuat, cau_hoi_moi, dap_an_moi, expected_behavior_moi, user_ctx_khoa_moi, ly_do) rồi thoát; KHÔNG đổi trạng thái duyệt")
+    ap.add_argument("--import-human", metavar="FILE", help="nhập câu người viết từ .csv/.xlsx (cột cau_hoi, dap_an, expected_behavior, user_ctx_khoa, ghi_chu): source=human, pending, chưa có span; rồi thoát")
     ap.add_argument("--sheet", default=None, help='sheet của file .xlsx: tên sheet, "all" = mọi sheet (sheet sau ghi đè sheet trước); mặc định sheet đầu')
     ap.add_argument("--clear-suggestions", action="store_true", help="xóa đề xuất chưa xác nhận của --source (không có --source: tất cả) rồi thoát")
     ap.add_argument("--auto-checks", action="store_true", help="chạy 2 kiểm tra tự động (danh sách sinh viên; tài liệu sắp trùng) - chỉ báo, ghi auto_check, không sửa")
@@ -39,6 +40,12 @@ def main() -> None:
         print(f"a. span trong bảng danh sách sinh viên (nên Loại): {len(rep['danh_sach_sv'])} câu: {rep['danh_sach_sv']}")
         print(f"   trong đó đề xuất hiện tại đã là Loại: {len(rep['da_la_loai'])}; chưa là Loại: {sorted(set(rep['danh_sach_sv']) - set(rep['da_la_loai']))}")
         print(f"b. span thuộc tài liệu sắp trung_voi: tìm thấy ở bản còn giữ {len(rep['chuyen_span'])} câu: {rep['chuyen_span']}; không tìm thấy {len(rep['khong_tim_thay'])} câu: {rep['khong_tim_thay']}")
+        return
+    if a.import_human:
+        r = store.import_human(Path(a.import_human))
+        print(f"Đã nhập {r['imported']}/{r['rows']} câu người viết (bỏ qua trùng {r['bo_qua_trung']}): {r['ids']}")
+        for e in r["errors"]:
+            print(f"  LỖI dòng {e['dong']}: {e['loi']}")
         return
     if a.import_suggestions:
         if not a.source:

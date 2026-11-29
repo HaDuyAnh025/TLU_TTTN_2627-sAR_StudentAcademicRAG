@@ -463,6 +463,57 @@ class Store:
             self.save()
             return res
 
+    def import_human(self, path: Path) -> dict:
+        """Nhập câu do người viết từ .csv/.xlsx (cột cau_hoi, dap_an, expected_behavior, user_ctx_khoa, ghi_chu).
+        source="human", status pending, CHƯA có span (chọn span trong giao diện). Bỏ qua câu trùng chữ với câu đã có."""
+        tables = read_tables(Path(path))
+        out = {"file": str(path), "rows": 0, "imported": 0, "bo_qua_trung": 0, "ids": [], "errors": []}
+        valid = {"answer", "refuse", "ask_clarify_or_multi_version"}
+        with self.lock:
+            self._fresh()
+            have = {re.sub(r"\s+", " ", r["question"]).strip().lower() for r in self.rows}
+            n = max([int(m.group(1)) for r in self.rows if (m := re.fullmatch(r"qh_(\d+)", r["id"]))] or [0])
+            for i, (_, row) in enumerate(((t, r) for t, rs in tables for r in rs), 2):
+                out["rows"] += 1
+                cau = (row.get("cau_hoi") or "").strip()
+                if len(cau) < 6:
+                    out["errors"].append({"dong": i, "loi": "thiếu cau_hoi"})
+                    continue
+                beh = (row.get("expected_behavior") or "answer").strip() or "answer"
+                if beh == "ask_clarify":
+                    beh = "ask_clarify_or_multi_version"
+                if beh not in valid:
+                    out["errors"].append({"dong": i, "loi": f"expected_behavior không hợp lệ: {beh}"})
+                    continue
+                key = re.sub(r"\s+", " ", cau).lower()
+                if key in have:
+                    out["bo_qua_trung"] += 1
+                    continue
+                ctx = {"bac_dao_tao": "dai_hoc"}
+                k = (row.get("user_ctx_khoa") or "").strip()
+                if k:
+                    try:
+                        ctx["khoa"] = int(float(k))
+                    except ValueError:
+                        out["errors"].append({"dong": i, "loi": f"user_ctx_khoa không phải số: {k}"})
+                        continue
+                n += 1
+                q = T.new_question(id=f"qh_{n:03d}", question=cau, user_ctx=ctx, in_scope=beh != "refuse", expected_behavior=beh,
+                                   type="khau_ngu", doc_type="ngoai_pham_vi" if beh == "refuse" else "", expected=[],
+                                   answer_ref=(row.get("dap_an") or "").strip(), created_by="human", source="human",
+                                   gen={"model": "", "prompt_sha256": "", "unit": ""}, flags=["nguoi_viet"],
+                                   review={"status": "pending", "reviewer": "", "time": "", "note": (row.get("ghi_chu") or "").strip()})
+                if beh == "refuse":
+                    q["oos_kind"], q["type"] = "khong_lien_quan", "ngoai_pham_vi"
+                self.rows.append(q)
+                have.add(key)
+                out["imported"] += 1
+                out["ids"].append(q["id"])
+            if out["imported"]:
+                self.save()
+                self._log({"reviewer": self.reviewer, "action": "import_human", "file": str(path), "n": out["imported"]})
+        return out
+
     def add_human(self, reviewer: str, p: dict) -> dict:
         if not reviewer:
             raise ValueError("chưa nhập tên người duyệt")
