@@ -1,0 +1,10 @@
+# Nhóm các phiên bản của CÙNG một văn bản gốc (khác phạm vi khóa). Dùng để LIỆT KÊ ĐỦ phiên bản khi hỏi lại khóa
+# (top-5 chỉ dùng để PHÁT HIỆN có nhiều phiên bản). Phạm vi khóa và trạng thái hiệu lực lấy từ configs/doc_meta.yaml (không chép lại ở đây).
+# Thêm nhóm mới: liệt kê doc_id của từng phiên bản và số hiệu để hiển thị.
+groups:
+  quy_che_dao_tao:
+    ten: "Quy chế đào tạo trình độ đại học"
+    versions:
+      - {doc_id: drive-13k1p5GWL6r021YkWJYY87nhTmKjrK6rB, so_hieu: "24081901"}   # QĐ ban hành 19/08/2024
+      - {doc_id: drive-1gYObSE-JoCLLr0huk80J_SrylGCx1YeF, so_hieu: "25091102"}   # QĐ ban hành 11/09/2025
+      - {doc_id: drive-1Q0FM6LZT2K29545yQl2yoXT4V-PgA2UA, so_hieu: "26082003"}   # QĐ ban hành 20/08/2026

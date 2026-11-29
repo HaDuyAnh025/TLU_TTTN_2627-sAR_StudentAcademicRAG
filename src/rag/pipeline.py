@@ -8,11 +8,15 @@ Retriever và LLM được inject để test không cần mạng.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import time
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
 
 from rag.generation import guardrails as G
 from rag.generation import prompts as P
+from rag.generation import versions as V
 from rag.generation.llm import OpenAILLM, cost_usd, llm_config
 
 BEHAVIORS = ("answer", "refuse", "ask_clarify", "multi_version")
@@ -74,9 +78,65 @@ def summarize_retrieval(res) -> dict:
 
 
 class Pipeline:
-    def __init__(self, cfg: dict | None = None, retriever=None, llm=None) -> None:
+    def __init__(self, cfg: dict | None = None, retriever=None, llm=None, groups: dict | None = None) -> None:
         self.cfg = cfg or llm_config()
-        self._retriever, self._llm = retriever, llm
+        self._retriever, self._llm, self._groups = retriever, llm, groups
+
+    @property
+    def groups(self) -> dict:
+        """Nhóm phiên bản (configs/version_groups.yaml + doc_meta.yaml); lỗi/thiếu file thì {} (dùng các phiên bản phát hiện từ top-N)."""
+        if self._groups is None:
+            try:
+                self._groups = V.load_groups()
+            except Exception:  # noqa: BLE001
+                self._groups = {}
+        return self._groups
+
+    def _clarify(self, pl: "Plan") -> tuple[str, dict]:
+        """Câu hỏi lại khóa: liệt kê ĐỦ các phiên bản còn hiệu lực của nhóm (không chỉ những gì có trong top-N)."""
+        opts = V.clarify_options(pl.versions, self.groups)
+        labels = [o["label"] for o in opts]
+        pl.checks.setdefault("versions", {})["listed"] = labels
+        return f"{P.MSG_ASK_KHOA} (Có các phiên bản áp dụng cho: {'; '.join(labels)}.)", {"type": "khoa", "options": labels, "versions": opts}
+
+    def warmup(self) -> dict:
+        """Khởi động trước (không tính vào latency đo): pyvi + stopword, tiktoken, Qdrant client + truy vấn BM25 thử, client OpenAI, reranker nếu mode có rerank.
+        Không gọi API tính tiền. Trả {bước: giây}; bước lỗi ghi {bước: 'lỗi: ...'}."""
+        out: dict = {}
+
+        def step(name, fn):
+            t0 = time.perf_counter()
+            try:
+                fn()
+                out[name] = round(time.perf_counter() - t0, 3)
+            except Exception as e:  # noqa: BLE001
+                out[name] = f"lỗi: {type(e).__name__}"
+
+        def tok():
+            from rag.embedding import bm25
+            bm25.default_stopwords()
+            bm25.tokenize("khởi động hệ thống tra cứu học vụ")
+            bm25.query_to_sparse("khởi động")
+
+        def tiktoken_():
+            from rag.embedding.openai_embedder import count_tokens
+            count_tokens(["khởi động"])
+
+        rcfg = self.cfg.get("retrieval") or {}
+
+        def qdrant():
+            self.retriever.client.get_collections()
+            self.retriever.retrieve("khởi động", rcfg.get("config", "c2"), "bm25")  # không cần embedding: warm Qdrant + BM25 + ghép context
+
+        step("tokenizer_bm25", tok)
+        step("tiktoken", tiktoken_)
+        step("qdrant_bm25_query", qdrant)
+        if hasattr(self.llm, "_get_client"):
+            step("openai_client", self.llm._get_client)
+        if "rerank" in str(rcfg.get("mode", "")):
+            step("reranker", lambda: self.retriever.reranker)
+        out["total"] = round(sum(v for v in out.values() if isinstance(v, float)), 3)
+        return out
 
     @property
     def retriever(self):
@@ -174,6 +234,27 @@ class Pipeline:
 
     # ---------------------------------------------------------------- luồng chính
     def answer(self, query: str, user_ctx: dict | None = None, config: str | None = None, mode: str | None = None) -> AnswerResult:
+        res = self._answer(query, user_ctx, config, mode)
+        self._log_metrics(query, res)
+        return res
+
+    def _log_metrics(self, query: str, r: "AnswerResult") -> None:
+        """Ghi một dòng metric cho mỗi câu (không lưu nội dung câu hỏi; chỉ băm 12 ký tự đầu) vào cfg["metrics_log"] nếu có."""
+        path = self.cfg.get("metrics_log")
+        if not path:
+            return
+        cov = r.checks.get("citation_coverage") or {}
+        rec = {"at": time.strftime("%Y-%m-%dT%H:%M:%S"), "q_sha": hashlib.sha256(query.encode("utf-8")).hexdigest()[:12], "prompt": r.prompt_version,
+               "prompt_sha256": r.prompt_sha256[:12], "behavior": r.behavior, "reason": r.reason, "citation_coverage": cov.get("coverage"),
+               "n_items": cov.get("n_items"), "regenerations": r.checks.get("regenerations"), "uncited_numeric": len(r.checks.get("uncited_numeric_items") or []),
+               "calls": r.usage.get("calls"), "input_tokens": r.usage.get("input_tokens"), "output_tokens": r.usage.get("output_tokens"),
+               "retrieve_s": r.timings.get("retrieve"), "generate_s": r.timings.get("generate"), "total_s": r.timings.get("total")}
+        p = Path(path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with p.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + chr(10))
+
+    def _answer(self, query: str, user_ctx: dict | None = None, config: str | None = None, mode: str | None = None) -> AnswerResult:
         t_all = time.perf_counter()
         cfg, base = self.cfg, self._base(query)
         timings: dict[str, float] = {}
@@ -203,9 +284,8 @@ class Pipeline:
         if pl.decision == "refuse_low_score":
             return refuse(P.MSG_LOW_SCORE.format(contact=self.contact_for(query)), "low_score")
         if pl.decision == "ask_clarify":
-            labels = checks["versions"]["scopes"]
-            return refuse(f"{P.MSG_ASK_KHOA} (Có các phiên bản áp dụng cho: {'; '.join(labels)}.)", "need_khoa",
-                          followup={"type": "khoa", "options": labels}, behavior="ask_clarify")
+            msg, fu = self._clarify(pl)
+            return refuse(msg, "need_khoa", followup=fu, behavior="ask_clarify")
         multi = pl.multi
 
         # (d) Sinh câu trả lời có đánh số [1]..[n]
@@ -225,11 +305,19 @@ class Pipeline:
             timings["generate"] = round(time.perf_counter() - t, 4)
             if label == "not_found":
                 return refuse(P.MSG_LOW_SCORE.format(contact=self.contact_for(query)), "not_in_context")
-            if label != "same":  # KHÁC_THEO_KHÓA, hoặc không đọc được nhãn (không đoán): hỏi lại khóa, liệt kê các phiên bản
-                labels = checks["versions"]["scopes"]
-                return refuse(f"{P.MSG_ASK_KHOA} (Có các phiên bản áp dụng cho: {'; '.join(labels)}.)", "need_khoa",
-                              followup={"type": "khoa", "options": labels}, behavior="ask_clarify")
-            text = rest  # GIỐNG_NHAU: phần sau dòng nhãn là câu trả lời; đi tiếp hậu kiểm như bình thường
+            if label not in ("same", "answer"):  # KHÁC_THEO_KHÓA, hoặc không đọc được nhãn (không đoán): hỏi lại khóa, liệt kê các phiên bản
+                msg, fu = self._clarify(pl)
+                return refuse(msg, "need_khoa", followup=fu, behavior="ask_clarify")
+            text = rest  # GIỐNG_NHAU (hoặc TRẢ_LỜI): phần sau dòng nhãn là câu trả lời; đi tiếp hậu kiểm như bình thường
+        elif pp.get("answer_label"):
+            # prompt có nhãn hành vi ở dòng đầu mọi câu trả lời: hành vi không phụ thuộc câu chữ
+            label, rest = G.parse_behavior_label(text)
+            checks["answer_label"] = label or "unparsed"
+            timings["generate"] = round(time.perf_counter() - t, 4)
+            if label == "not_found":
+                return refuse(P.MSG_LOW_SCORE.format(contact=self.contact_for(query)), "not_in_context")
+            if label in ("answer", "same"):
+                text = rest
 
         # model tự nói không tìm thấy (không trích dẫn) -> từ chối, không coi là lỗi hậu kiểm
         body_only = G.split_sources(text)[0]  # mô hình thường vẫn ghi mục "Nguồn" khi nói không tìm thấy: chỉ xét phần nội dung
@@ -253,6 +341,9 @@ class Pipeline:
                 problems.append("thiếu trích dẫn [k]")
             if bad["numbers"] or bad["codes"]:
                 problems.append("số liệu/mã học phần không có trong văn bản: " + ", ".join(bad["numbers"] + bad["codes"]))
+            unc = G.uncited_numeric_items(text)  # ý có con số mà không có [k]: sinh lại nếu còn lượt (độ phủ trích dẫn chung chỉ ghi metric)
+            if unc and not cit["missing"]:
+                problems.append("có ý chứa số liệu nhưng thiếu trích dẫn [k]: " + " | ".join(u[:70] for u in unc[:3]))
             if not problems or regens >= int(cfg.get("max_regenerations", 1)):
                 break
             regens += 1
@@ -260,21 +351,22 @@ class Pipeline:
                               base["prompt_version"])
             calls.append(r)
             text = r.text
-            if pl.decide_versions:  # prompt vẫn có khối quyết định: bỏ dòng nhãn nếu mô hình viết lại nó
+            if pl.decide_versions or pp.get("answer_label"):  # prompt vẫn có nhãn: xử lý/bỏ dòng nhãn nếu mô hình viết lại nó
                 lbl, rest = G.parse_behavior_label(text)
                 if lbl == "not_found":
-                    checks["version_decision"] = {"label": lbl, "after_regeneration": True}
+                    checks["regen_label"] = lbl
                     return refuse(P.MSG_LOW_SCORE.format(contact=self.contact_for(query)), "not_in_context")
-                if lbl == "different":
-                    labels = checks["versions"]["scopes"]
-                    checks["version_decision"] = {"label": lbl, "after_regeneration": True}
-                    return refuse(f"{P.MSG_ASK_KHOA} (Có các phiên bản áp dụng cho: {'; '.join(labels)}.)", "need_khoa",
-                                  followup={"type": "khoa", "options": labels}, behavior="ask_clarify")
-                if lbl == "same":
+                if lbl == "different" and pl.decide_versions:
+                    checks["regen_label"] = lbl
+                    msg, fu = self._clarify(pl)
+                    return refuse(msg, "need_khoa", followup=fu, behavior="ask_clarify")
+                if lbl in ("same", "answer"):
                     text = rest
         timings["generate"] = round(sum(c.seconds for c in calls), 4)
         checks["regenerations"] = regens
         checks["citations"] = cit
+        checks["citation_coverage"] = G.citation_coverage(text)  # tỉ lệ ý có [k]: chỉ ghi log/metric, KHÔNG sinh lại
+        checks["uncited_numeric_items"] = G.uncited_numeric_items(text)
         checks["numbers"] = {"unsupported_numbers": bad["numbers"], "unsupported_codes": bad["codes"], "dropped_sentences": 0}
 
         def uncertain() -> AnswerResult:

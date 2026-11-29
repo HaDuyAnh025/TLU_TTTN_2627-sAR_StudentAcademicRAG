@@ -26,6 +26,8 @@ class LLMResult:
 def llm_config() -> dict:
     cfg = load_config("llm")
     cfg["usage_log"] = ROOT / cfg["usage_log"]
+    if cfg.get("metrics_log"):
+        cfg["metrics_log"] = ROOT / cfg["metrics_log"]
     return cfg
 
 

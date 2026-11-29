@@ -3,8 +3,9 @@ model: gpt-4o-mini            # theo stack đã chốt; đổi được
 temperature: 0
 max_output_tokens: 600
 price_per_1m_tokens: {input: 0.15, output: 0.60}   # USD / 1 triệu token (gpt-4o-mini); null thì chỉ báo token, không quy ra tiền
-prompt_version: v3   # v3 = v2 + loại văn bản, ngày, phạm vi khóa trung tính trong tiêu đề đoạn + quy tắc mới + khối quyết định nhiều phiên bản
+prompt_version: v4   # v4 = v3 + nhãn hành vi dòng đầu mọi câu trả lời + quy tắc trường/chủ đề khác + 2 ví dụ few-shot (v1-v3 giữ nguyên làm mốc)
 usage_log: data/processed/llm_usage.jsonl
+metrics_log: data/processed/answer_metrics.jsonl   # mỗi câu một dòng: hành vi, citation_coverage, sinh lại, token, thời gian (không lưu nội dung câu hỏi)
 
 # Retrieval cho tầng trả lời. Cấu hình cuối (rerank, ngưỡng) sẽ chốt từ kết quả chấm trên tập dev.
 retrieval: {config: c2, mode: hybrid}   # mode: dense | bm25 | hybrid | hybrid_rerank | hybrid_rerank_fused
@@ -22,6 +23,7 @@ version_top_n: 5
 #   llm_decide    = (mặc định) gọi LLM với khối quyết định: không đoạn nào trả lời được -> KHÔNG TÌM THẤY (refuse); có trả lời nhưng khác nhau
 #                   giữa các khóa -> hỏi lại khóa và liệt kê các phiên bản; giống nhau -> trả lời. Cần prompt có khối version_decision (v3).
 #   ask_clarify   = hỏi lại "Bạn là sinh viên khóa nào?" ngay, không gọi LLM
+# Khi hỏi lại, danh sách phiên bản lấy từ configs/version_groups.yaml (đủ các phiên bản còn hiệu lực của nhóm), top-N chỉ dùng để phát hiện.
 #   multi_version = trả lời tách theo từng phiên bản, ghi rõ áp dụng cho khóa nào
 multi_version: llm_decide
 

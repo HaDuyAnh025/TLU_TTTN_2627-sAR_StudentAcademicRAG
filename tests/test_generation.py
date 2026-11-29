@@ -375,7 +375,7 @@ def test_real_config_threshold_and_defaults():
     from rag.generation.llm import llm_config
     c = llm_config()
     assert c["refusal"]["min_dense_cosine"] == 0.45 and c["refusal"]["min_rerank_logit"] is None
-    assert c["prompt_version"] == "v3" and c["multi_version"] == "llm_decide" and c["version_top_n"] == 5
+    assert c["prompt_version"] == "v4" and c["multi_version"] == "llm_decide" and c["version_top_n"] == 5
     assert c["retrieval"]["mode"] == "hybrid" and c["price_per_1m_tokens"] == {"input": 0.15, "output": 0.6}
 
 
@@ -465,3 +465,154 @@ def test_v3_context_header_goes_into_number_support_and_items_carry_doc_type_and
     r = Pipeline(cfg(prompt_version="v3", multi_version="llm_decide"), FakeRetriever(cs), llm).answer("Nộp hồ sơ khi nào?")
     assert r.behavior == "answer" and r.checks["numbers"]["unsupported_numbers"] == []  # ngày trong tiêu đề đoạn là căn cứ hợp lệ
     assert "Ngày văn bản: 13/11/2024" in llm.calls[0][1]["content"]
+
+
+# ------------------------------------------------------------------------------------------------ v4
+def pipe4(chunks=ONE, llm=None, groups=None, **over):
+    base = {"prompt_version": "v4", "multi_version": "llm_decide", "version_top_n": 5}
+    base.update(over)
+    return Pipeline(cfg(**base), FakeRetriever(chunks), llm or FakeLLM(GOOD), groups=groups if groups is not None else {})
+
+
+def test_older_prompt_versions_are_unchanged_milestones():
+    """v1-v3 là mốc số liệu cho báo cáo: sha256 không được đổi."""
+    assert P.prompt_sha256("v1").startswith("83e630919f0a")
+    assert P.prompt_sha256("v2").startswith("a323feb8b7ef")
+    assert P.prompt_sha256("v3").startswith("3a0367af096d")
+    assert len({P.prompt_sha256(v) for v in ("v1", "v2", "v3", "v4")}) == 4
+
+
+def test_prompt_v4_rules_labels_and_fewshot_are_generic():
+    s = P.get_prompt("v4")["system"]
+    for must in ("DÒNG ĐẦU TIÊN", "HÀNH VI: TRẢ_LỜI", "HÀNH VI: KHÔNG_TÌM_THẤY", "trường / đơn vị khác Trường Đại học Thăng Long",
+                 "kể cả khi các đoạn nói về chủ đề gần giống hoặc khác nhau theo khóa", "Mỗi ý, mỗi gạch đầu dòng đều phải kèm trích dẫn",
+                 "Mọi ý có con số bắt buộc có [k]", "TỐI ĐA 2 ví dụ", "NƠI tra cứu", "Ví dụ A.", "Ví dụ B."):
+        assert must in s, must
+    low = s.lower()
+    for smoke in ("lịch thi", "học phí học lại", "ae321", "thư viện", "thời tiết", "chuyển ngành", "kinh tế quốc dân", "tín chỉ một học kỳ"):
+        assert smoke not in low, smoke  # ví dụ few-shot CHUNG, không lấy nguyên câu smoke
+    assert "không nêu giới hạn khóa" in s and "tuyệt đối không diễn giải" in s
+
+
+def test_version_decision_v4_has_general_rule_v3_does_not():
+    items = [{"text": "[T] a", "scope": "khóa 38", "doc_type": "quy_che", "date": None}]
+    d4 = P.build_messages("v4", "q", items, decide_versions=True)[1]["content"]
+    assert "QUY TẮC CHUNG" in d4 and "trường / đơn vị khác Trường Đại học Thăng Long" in d4 and "kể cả khi các đoạn khác nhau theo khóa" in d4
+    d3 = P.build_messages("v3", "q", items, decide_versions=True)[1]["content"]
+    assert "QUY TẮC CHUNG" not in d3
+
+
+def test_v4_label_answer_strips_label_and_not_found_refuses_regardless_of_wording():
+    ok = "HÀNH VI: TRẢ_LỜI\nHọc phí học lại là 650.000 đồng mỗi tín chỉ [1]." + chr(10) + "Nguồn: [1] QUY ĐỊNH, trang 1"
+    r = pipe4(llm=FakeLLM(ok)).answer("Học phí học lại?")
+    assert r.behavior == "answer" and not r.answer.startswith("HÀNH VI") and r.checks["answer_label"] == "answer"
+    # KHÔNG_TÌM_THẤY: refuse dù mô hình không viết câu "không tìm thấy" và dù có mục Nguồn
+    nf = "HÀNH VI: KHÔNG_TÌM_THẤY\nXin lỗi.\nNguồn:\n[1] QUY ĐỊNH"
+    llm = FakeLLM(nf)
+    r2 = pipe4(llm=llm).answer("Học phí trường khác?")
+    assert r2.behavior == "refuse" and r2.reason == "not_in_context" and len(llm.calls) == 1 and r2.checks["answer_label"] == "not_found"
+
+
+def test_v4_unparsed_label_falls_back_to_text_heuristics():
+    r = pipe4(llm=FakeLLM("Học phí học lại là 650.000 đồng mỗi tín chỉ [1]." + chr(10) + "Nguồn: [1] x")).answer("Học phí học lại?")
+    assert r.behavior == "answer" and r.checks["answer_label"] == "unparsed"
+    r2 = pipe4(llm=FakeLLM("Mình không tìm thấy thông tin này trong các văn bản.")).answer("Học phí học lại?")
+    assert r2.behavior == "refuse" and r2.reason == "not_in_context"
+
+
+def test_v4_regeneration_with_label_does_not_leak_label():
+    first = "HÀNH VI: TRẢ_LỜI\nHọc phí là 650.000 đồng [9]."
+    second = "HÀNH VI: TRẢ_LỜI\nHọc phí học lại là 650.000 đồng mỗi tín chỉ [1]." + chr(10) + "Nguồn: [1] x"
+    llm = FakeLLM(first, second)
+    r = pipe4(llm=llm).answer("Học phí học lại?")
+    assert r.behavior == "answer" and len(llm.calls) == 2 and not r.answer.startswith("HÀNH VI") and r.checks["regenerations"] == 1
+
+
+def test_v4_decide_flow_accepts_tra_loi_as_same():
+    chunks = [chunk("a::1", "d1", "QUY CHẾ", "Cần 120 tín chỉ.", None, 37), chunk("b::1", "d2", "QUY CHẾ", "Cần 120 tín chỉ.", 38, 38)]
+    ok = "HÀNH VI: TRẢ_LỜI\nCần 120 tín chỉ [1][2]." + chr(10) + "Nguồn: [1] QUY CHẾ"
+    r = pipe4(chunks, llm=FakeLLM(ok)).answer("Cần bao nhiêu tín chỉ?")
+    assert r.behavior == "answer" and r.checks["citations"]["ok"]
+
+
+# ------------------------------------------------------------------------------------------------ nhóm phiên bản (version_groups.yaml)
+def test_version_groups_loaded_from_real_config_and_doc_meta():
+    from rag.generation import versions as V
+    g = V.load_groups()["quy_che_dao_tao"]["versions"]
+    assert [(v["so_hieu"], v["label"], v["status"]) for v in g] == [("24081901", "khóa 37 trở về trước", "hieu_luc"), ("25091102", "khóa 38", "hieu_luc"),
+                                                                     ("26082003", "khóa 39 trở đi", "hieu_luc")]
+
+
+def test_ask_back_lists_all_effective_versions_of_group_not_only_top5():
+    groups = {"qc": {"ten": "Quy chế", "versions": [
+        {"doc_id": "d1", "so_hieu": "A", "khoa_tu": None, "khoa_den": 37, "status": "hieu_luc", "label": "khóa 37 trở về trước"},
+        {"doc_id": "d2", "so_hieu": "B", "khoa_tu": 38, "khoa_den": 38, "status": "hieu_luc", "label": "khóa 38"},
+        {"doc_id": "d3", "so_hieu": "C", "khoa_tu": 39, "khoa_den": 99, "status": "hieu_luc", "label": "khóa 39 trở đi"},
+        {"doc_id": "d0", "so_hieu": "Z", "khoa_tu": 30, "khoa_den": 33, "status": "het_hieu_luc", "label": "khóa 30 đến 33"}]}}
+    top5 = [chunk("b::1", "d2", "QUY CHẾ", "x", 38, 38), chunk("c::1", "d3", "QUY CHẾ", "y", 39, 99)]  # top-5 chỉ có 2 phiên bản
+    for over in ({"multi_version": "ask_clarify"}, {}):
+        llm = FakeLLM("HÀNH VI: KHÁC_THEO_KHÓA")
+        r = pipe4(top5, llm=llm, groups=groups, **over).answer("Tối đa bao nhiêu tín chỉ?")
+        assert r.behavior == "ask_clarify" and r.followup["options"] == ["khóa 37 trở về trước", "khóa 38", "khóa 39 trở đi"]  # đủ 3, bỏ bản hết hiệu lực
+        assert "khóa 37 trở về trước; khóa 38; khóa 39 trở đi" in r.answer and [v["so_hieu"] for v in r.followup["versions"]] == ["A", "B", "C"]
+    from rag.generation import versions as V
+    other = V.clarify_options([{"khoa_tu": 38, "khoa_den": 38, "doc_ids": ["khac"]}], groups)  # không thuộc nhóm: dùng đúng phiên bản phát hiện
+    assert [o["label"] for o in other] == ["khóa 38"]
+
+
+# ------------------------------------------------------------------------------------------------ citation_coverage, ý có số thiếu [k]
+def test_citation_coverage_metric():
+    full = "- Ý một đầy đủ nội dung [1].\n- Ý hai đầy đủ nội dung [2].\nNguồn:\n[1] a\n[2] b"
+    assert G.citation_coverage(full)["coverage"] == 1.0
+    half = "Các điều kiện gồm:\n- Ý một có trích dẫn đầy đủ [1].\n- Ý hai không có trích dẫn nào cả.\nNguồn: [1] a"
+    c = G.citation_coverage(half)
+    assert c["coverage"] == 0.5 and c["n_items"] == 2 and c["n_cited"] == 1 and len(c["uncited"]) == 1  # dòng dẫn nhập kết thúc ":" không tính
+    assert G.citation_coverage("Ngắn")["coverage"] == 1.0
+    assert G.uncited_numeric_items("- Học phí là 650.000 đồng mỗi tín chỉ.\n- Ý khác không số liệu nào cả nhé.\n- Có [1] và 25 tín chỉ [1].") == ["Học phí là 650.000 đồng mỗi tín chỉ."]
+
+
+def test_numeric_item_without_citation_triggers_one_regeneration_but_low_coverage_alone_does_not():
+    bad = "- Học phí học lại là 650.000 đồng mỗi tín chỉ.\n- Điểm cần đạt là 4,0 [1].\nNguồn: [1] QUY ĐỊNH"
+    good = "- Học phí học lại là 650.000 đồng mỗi tín chỉ [1].\n- Điểm cần đạt là 4,0 [1].\nNguồn: [1] QUY ĐỊNH"
+    llm = FakeLLM(bad, good)
+    r = Pipeline(cfg(), FakeRetriever(ONE), llm).answer("Học phí học lại?")
+    assert len(llm.calls) == 2 and r.checks["regenerations"] == 1 and "thiếu trích dẫn [k]" in llm.calls[1][-1]["content"]
+    assert r.checks["citation_coverage"]["coverage"] == 1.0 and r.checks["uncited_numeric_items"] == []
+    # chỉ thiếu [k] ở ý KHÔNG có số: không sinh lại, chỉ ghi metric
+    only_low = "- Học phí học lại là 650.000 đồng mỗi tín chỉ [1].\n- Bạn nên kiểm tra kỹ trước khi đăng ký môn.\nNguồn: [1] QUY ĐỊNH"
+    llm2 = FakeLLM(only_low)
+    r2 = Pipeline(cfg(), FakeRetriever(ONE), llm2).answer("Học phí học lại?")
+    assert len(llm2.calls) == 1 and r2.checks["regenerations"] == 0 and r2.checks["citation_coverage"]["coverage"] == 0.5
+    # còn thiếu sau lần sinh lại duy nhất: không sinh lần 2, giữ câu trả lời và ghi lại
+    llm3 = FakeLLM(bad, bad)
+    r3 = Pipeline(cfg(), FakeRetriever(ONE), llm3).answer("Học phí học lại?")
+    assert len(llm3.calls) == 2 and r3.behavior == "answer" and len(r3.checks["uncited_numeric_items"]) == 1
+
+
+def test_metrics_log_written_without_question_text(tmp_path):
+    import json
+    log = tmp_path / "m" / "metrics.jsonl"
+    r = Pipeline(cfg(metrics_log=log), FakeRetriever(ONE), FakeLLM(GOOD)).answer("Học phí học lại bí mật?")
+    rec = json.loads(log.read_text(encoding="utf-8").splitlines()[0])
+    assert rec["behavior"] == "answer" and rec["citation_coverage"] == 1.0 and rec["calls"] == 1 and rec["prompt"] == "v1" and len(rec["q_sha"]) == 12
+    assert "bí mật" not in log.read_text(encoding="utf-8") and r.behavior == "answer"
+    Pipeline(cfg(metrics_log=log), FakeRetriever(ONE), FakeLLM(GOOD)).answer("Điểm của sinh viên Nguyễn Văn An là bao nhiêu?")  # câu bị chặn cũng có metric
+    assert len(log.read_text(encoding="utf-8").splitlines()) == 2
+
+
+# ------------------------------------------------------------------------------------------------ warm-up
+def test_warmup_reports_steps_and_never_raises():
+    p = Pipeline(cfg(), FakeRetriever(ONE), FakeLLM(GOOD))
+    w = p.warmup()
+    assert "total" in w and "tokenizer_bm25" in w and isinstance(w["tokenizer_bm25"], float) and "tiktoken" in w
+    assert "qdrant_bm25_query" in w  # FakeRetriever không có client: ghi lỗi nhưng không raise
+    assert "reranker" not in w  # mode hybrid: không nạp reranker
+    p2 = Pipeline(cfg(retrieval={"config": "c2", "mode": "hybrid_rerank"}), FakeRetriever(ONE), FakeLLM(GOOD))
+    assert "reranker" in p2.warmup()
+
+
+def test_warmup_is_separate_from_answer_timings():
+    p = Pipeline(cfg(), FakeRetriever(ONE), FakeLLM(GOOD))
+    p.warmup()
+    r = p.answer("Học phí học lại?")
+    assert "warmup" not in r.timings and "total" in r.timings

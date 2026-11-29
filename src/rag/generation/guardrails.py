@@ -81,7 +81,7 @@ def detect_versions(chunks: list[dict], top: int = 5) -> list[dict]:
 
 
 # ------------------------------------------------------------------------------------------------ nhãn hành vi (nhiều phiên bản)
-LABELS = {"khong tim thay": "not_found", "khac theo khoa": "different", "giong nhau": "same"}
+LABELS = {"khong tim thay": "not_found", "khac theo khoa": "different", "giong nhau": "same", "tra loi": "answer"}
 LABEL_RE = re.compile(r"h[aà]nh\s*vi\s*:\s*([^\n]+)", re.I)
 
 
@@ -92,7 +92,7 @@ def _plain(s: str) -> str:
 
 
 def parse_behavior_label(text: str) -> tuple[str | None, str]:
-    """Dòng đầu cố định "HÀNH VI: KHÔNG_TÌM_THẤY | KHÁC_THEO_KHÓA | GIỐNG_NHAU". Trả (not_found | different | same | None nếu không đọc được, phần còn lại)."""
+    """Dòng đầu cố định "HÀNH VI: KHÔNG_TÌM_THẤY | KHÁC_THEO_KHÓA | GIỐNG_NHAU". Trả (not_found | different | same | answer | None nếu không đọc được, phần còn lại)."""
     lines = text.strip().split("\n")
     first = next((i for i, l in enumerate(lines) if l.strip()), None)
     if first is None:
@@ -196,3 +196,34 @@ def drop_unsupported_sentences(answer: str, bad: dict) -> tuple[str, int]:
             out_lines.append(line)
     text = "\n".join(out_lines).strip()
     return (text + ("\n\n" + src.strip() if src.strip() else "")).strip(), dropped
+
+
+# ------------------------------------------------------------------------------------------------ độ phủ trích dẫn
+_BULLET = re.compile(r"^\s*(?:[-*•]+|\d{1,2}[.)])\s+")
+
+
+def answer_items(text: str) -> list[str]:
+    """Các "ý" trong phần nội dung (trước mục Nguồn): mỗi gạch đầu dòng/dòng là một ý, dòng dài tách theo câu; bỏ dòng dẫn nhập kết thúc bằng ":"
+    và các dòng quá ngắn."""
+    body, _ = split_sources(text)
+    out: list[str] = []
+    for line in body.split("\n"):
+        s = _BULLET.sub("", line).strip()
+        if len(s) < 15 or s.endswith(":"):
+            continue
+        parts = re.split(r"(?<=[.!?])\s+", s) if len(s) > 200 else [s]
+        out += [x for x in parts if len(x) >= 15]
+    return out
+
+
+def citation_coverage(text: str) -> dict:
+    """Tỉ lệ ý có ít nhất một trích dẫn [k] (chỉ ghi log/metric, KHÔNG dùng để sinh lại)."""
+    items = answer_items(text)
+    cited = [x for x in items if CITE_RE.search(x)]
+    return {"coverage": round(len(cited) / len(items), 4) if items else 1.0, "n_items": len(items), "n_cited": len(cited),
+            "uncited": [x[:120] for x in items if not CITE_RE.search(x)][:8]}
+
+
+def uncited_numeric_items(text: str) -> list[str]:
+    """Ý có con số / mã học phần nhưng KHÔNG có [k] (sinh lại nếu còn lượt)."""
+    return [x[:120] for x in answer_items(text) if not CITE_RE.search(x) and (extract_numbers(x) or extract_codes(x))]

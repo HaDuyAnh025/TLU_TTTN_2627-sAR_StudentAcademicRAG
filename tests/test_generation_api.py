@@ -60,3 +60,15 @@ def test_health_and_index():
     assert h["ok"] is True and "api_key" not in str(h).replace("api_key_set", "")
     page = c.get("/")
     assert page.status_code == 200 and 'lang="vi"' in page.text and "/api/ask" in page.text
+
+
+def test_startup_warmup_reported_in_health_and_not_in_ask_latency():
+    pl = Pipeline(cfg(), FakeRetriever(ONE), FakeLLM(GOOD))
+    app = create_app(pl, health_fn=lambda: {"ok": True}, warmup=True)
+    with TestClient(app) as c:  # chạy lifespan -> warm-up trước khi nhận yêu cầu
+        h = c.get("/api/health").json()
+        assert h["warmup"] is not None and "total" in h["warmup"] and "tokenizer_bm25" in h["warmup"]
+        d = c.post("/api/ask", json={"question": "Học phí học lại?"}).json()
+        assert "warmup" not in d["timings"]
+    cold = TestClient(create_app(pl, health_fn=lambda: {"ok": True}))  # pipeline inject: mặc định không warm-up
+    assert cold.get("/api/health").json()["warmup"] is None

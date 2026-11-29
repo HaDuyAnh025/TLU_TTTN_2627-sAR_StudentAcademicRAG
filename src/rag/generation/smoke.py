@@ -23,7 +23,15 @@ def all_questions() -> list[tuple[str, str]]:
     return [(q, "smoke") for q in SMOKE] + [(q, why) for q, why in OUT_OF_SCOPE]
 
 
+def warm(pipeline) -> dict:
+    """Khởi động trước, in thời gian riêng: KHÔNG tính vào latency từng câu."""
+    w = pipeline.warmup() if hasattr(pipeline, "warmup") else {}
+    print(f"[warm-up] {w}  (không tính vào latency đo bên dưới)")
+    return w
+
+
 def dry_run(pipeline, user_ctx: dict | None = None) -> list[dict]:
+    warm(pipeline)
     rows = pipeline.estimate([q for q, _ in all_questions()], user_ctx)
     price = pipeline.cfg.get("price_per_1m_tokens") or {}
     tot_in = sum(r["input_tokens"] for r in rows)
@@ -47,6 +55,7 @@ def dry_run(pipeline, user_ctx: dict | None = None) -> list[dict]:
 
 
 def run(pipeline, user_ctx: dict | None = None) -> list[dict]:
+    warm(pipeline)
     out = []
     for i, (q, why) in enumerate(all_questions(), 1):
         r = pipeline.answer(q, user_ctx)

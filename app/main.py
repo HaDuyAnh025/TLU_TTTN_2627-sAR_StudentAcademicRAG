@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import sys
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
 
@@ -74,9 +75,11 @@ def _default_health() -> dict:
     return out
 
 
-def create_app(pipeline=None, health_fn=None) -> FastAPI:
-    app = FastAPI(title="sAR - Trợ lý tra cứu học vụ", version="1")
-    state = {"pipeline": pipeline}
+def create_app(pipeline=None, health_fn=None, warmup: bool | None = None) -> FastAPI:
+    """warmup: khởi động trước khi nhận yêu cầu (pyvi, tiktoken, Qdrant, client OpenAI, reranker nếu bật) để yêu cầu đầu tiên không bị cold start.
+    Mặc định chỉ bật khi dùng pipeline thật (không inject); thời gian warm-up báo ở /api/health và KHÔNG tính vào latency của từng câu."""
+    state = {"pipeline": pipeline, "warmup": None}
+    do_warm = (pipeline is None) if warmup is None else warmup
 
     def get_pipeline():
         if state["pipeline"] is None:
@@ -84,9 +87,19 @@ def create_app(pipeline=None, health_fn=None) -> FastAPI:
             state["pipeline"] = Pipeline()
         return state["pipeline"]
 
+    @asynccontextmanager
+    async def lifespan(_app):
+        if do_warm:
+            state["warmup"] = get_pipeline().warmup()
+        yield
+
+    app = FastAPI(title="sAR - Trợ lý tra cứu học vụ", version="1", lifespan=lifespan)
+
     @app.get("/api/health")
     def health() -> dict:
-        return (health_fn or _default_health)()
+        h = dict((health_fn or _default_health)())
+        h["warmup"] = state["warmup"]
+        return h
 
     @app.post("/api/ask", response_model=AskResponse)
     def ask(req: AskRequest) -> dict:
