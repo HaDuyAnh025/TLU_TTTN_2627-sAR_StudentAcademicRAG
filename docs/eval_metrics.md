@@ -32,6 +32,16 @@ Ngoại lệ: cấu hình `c2_novlm` (không khớp tọa độ vì bảng VLM �
 - `"any"` (span là các phương án thay thế, ví dụ cùng nội dung ở nhiều phiên bản hoặc bản sao tài liệu): trúng nếu **bất kỳ** span nào đạt.
 - Mặc định: **mọi** span đều phải đạt. MRR dùng hạng mà tất cả span đã đạt; Recall@k báo tỉ lệ span đạt trong top-k.
 
+## Chia dev/test
+
+Quy tắc trong `configs/testset.yaml` (mục `split`), seed cố định; câu đã có `split` được giữ nguyên.
+
+- Phân tầng theo `expected_behavior` × `doc_type`. `answer`: 30% dev / 70% test. `refuse`: 50% / 50%.
+- Câu người viết (`source: human`): toàn bộ vào test.
+- Các câu cùng `doc_id` của span đầu (cùng thông báo, cùng đợt) vào cùng một split, để dev và test không chia sẻ cùng tài liệu.
+- **Ngoại lệ `ask_clarify_or_multi_version`:** không gom theo `doc_id`. Nếu có ít nhất 2 câu loại này (không tính câu human) thì đúng 1 câu vào dev, các câu còn lại vào test; chọn câu vào dev theo seed. Lý do: cần ít nhất 1 câu ở dev để so các chế độ quyết định đa phiên bản; các câu này thường chung tài liệu chính nên gom theo `doc_id` sẽ dồn hết vào test và dev không có câu nào.
+- Chỉnh tham số chỉ trên dev. Tập test chỉ chạy một lần cuối (`--split test --final`).
+
 ## Lưu ý khi báo cáo
 
 - Mọi cấu hình dùng cùng một định nghĩa. Chunk nhỏ (C1, C2) được lợi vì một span cần nhiều chunk liền kề, nhưng Recall@k chỉ tăng nếu các chunk đó đều nằm trong top-k.

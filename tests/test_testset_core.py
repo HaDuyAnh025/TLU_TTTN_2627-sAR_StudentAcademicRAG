@@ -156,3 +156,25 @@ def test_assign_splits_cfg():
     rows3 = [dict(r) for r in rows]
     T.assign_splits(rows3, 7, 0.3, split_cfg=cfg)
     assert {r["id"]: r["split"] for r in rows3} == first           # đã có split thì giữ nguyên
+
+
+def test_assign_splits_ask_clarify_exemption():
+    def mk(i, beh, doc, human=False):
+        q = T.new_question(id=i, expected_behavior=beh, doc_type="quy_che", expected=[{"doc_id": doc, "char_start": 0, "char_end": 5, "quote": "x"}],
+                           review={"status": "accepted", "reviewer": "a", "time": "", "note": ""})
+        if human:
+            q["created_by"] = "human"
+        return q
+    cfg = {"dev_frac": {"answer": 0.3}, "human": "test", "group_by": "doc", "group_exempt": {"ask_clarify_or_multi_version": {"dev_count": 1}}}
+    ac = "ask_clarify_or_multi_version"
+    rows = [mk(f"c{i}", ac, "D") for i in range(3)] + [mk("c9", ac, "D", human=True)] + [mk(f"a{i}", "answer", "D") for i in range(2)]
+    T.assign_splits(rows, 42, 0.3, split_cfg=cfg)
+    sp = {r["id"]: r["split"] for r in rows}
+    assert sorted(sp[f"c{i}"] for i in range(3)) == ["dev", "test", "test"] and sp["c9"] == "test"   # cùng doc nhưng vẫn tách
+    assert sp["a0"] == sp["a1"]
+    one = [mk("c0", ac, "D"), mk("c1", ac, "D", human=True)]       # chỉ 1 câu không phải human: không có dev
+    T.assign_splits(one, 42, 0.3, split_cfg=cfg)
+    assert [r["split"] for r in one] == ["test", "test"]
+    again = [dict(r) for r in rows]
+    T.assign_splits(again, 7, 0.3, split_cfg=cfg)                    # đã có split thì giữ nguyên
+    assert {r["id"]: r["split"] for r in again} == sp

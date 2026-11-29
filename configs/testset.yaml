@@ -2,8 +2,11 @@
 seed: 42
 dev_frac: 0.3                 # 30% dev (chỉnh tham số), 70% test (CHỈ chạy cuối để báo cáo)
 split:                        # quy tắc chia (gen_testset.py --split); câu đã có split được giữ nguyên
-  dev_frac: {answer: 0.3, refuse: 0.5, ask_clarify_or_multi_version: 0.5}   # tỉ lệ vào dev theo expected_behavior; phần còn lại vào test
+  dev_frac: {answer: 0.3, refuse: 0.5}   # tỉ lệ vào dev theo expected_behavior; phần còn lại vào test
   human: test                 # câu người viết (source=human): toàn bộ vào test
+  # NGOẠI LỆ ask_clarify_or_multi_version: không gom theo doc_id; đúng 1 câu vào dev (nếu có >= 2 câu không phải human), còn lại vào test.
+  # Lý do: cần ít nhất 1 câu ở dev để so các chế độ quyết định đa phiên bản; các câu này thường chung tài liệu chính nên gom theo doc_id sẽ dồn hết vào test.
+  group_exempt: {ask_clarify_or_multi_version: {dev_count: 1}}
   group_by: doc               # cùng doc_id (= cùng đợt/thông báo) thì cùng split; phân tầng expected_behavior x doc_type, seed cố định ở trên
 overgen: 0.4                  # sinh dư 40% để còn loại
 

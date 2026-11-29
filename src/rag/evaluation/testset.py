@@ -365,6 +365,7 @@ def assign_splits(rows: list[dict], seed: int = 42, dev_frac: float = 0.3, statu
       dev_frac: {answer: 0.3, refuse: 0.5, ask_clarify_or_multi_version: 0.5}   # theo expected_behavior
       human: test            # câu người viết: toàn bộ vào test (không dùng để chỉnh tham số)
       group_by: doc          # cùng doc_id (câu cùng tài liệu = cùng đợt) thì cùng split
+      group_exempt: {ask_clarify_or_multi_version: {dev_count: 1}}   # ngoại lệ: không gom theo doc_id; đúng 1 câu vào dev (nếu có >= 2 câu), còn lại test
     Phân tầng theo expected_behavior x doc_type. Nhóm (cùng doc_id chính = doc của span đầu) được gán NGUYÊN khối: duyệt nhóm lớn trước,
     mỗi nhóm vào bên làm sai số so với mục tiêu từng tầng nhỏ hơn; hòa thì theo seed. Câu refuse không có tài liệu: mỗi câu một nhóm.
     Trả {split: số câu mới gán}."""
@@ -383,6 +384,19 @@ def assign_splits(rows: list[dict], seed: int = 42, dev_frac: float = 0.3, statu
         else:
             todo.append(r)
     scored = [r for r in rows if r["review"]["status"] in statuses and not _is_human(r)]
+    # ngoại lệ không gom theo doc_id (vd ask_clarify): mỗi câu tự xét; đúng `dev_count` câu vào dev nếu có >= 2 câu, còn lại vào test
+    exempt = split_cfg.get("group_exempt") or {}
+    for beh, ex in exempt.items():
+        pool = [r for r in scored if r["expected_behavior"] == beh]
+        want = int((ex or {}).get("dev_count", 1)) if len(pool) >= 2 else 0
+        have = sum(1 for r in pool if r.get("split") == "dev")
+        new = sorted((r for r in pool if not r.get("split")), key=lambda r: r["id"])
+        random.Random(f"{seed}|exempt|{beh}").shuffle(new)
+        for i, r in enumerate(new):
+            r["split"] = "dev" if i < max(0, want - have) else "test"
+            added[r["split"]] += 1
+    todo = [r for r in todo if r["expected_behavior"] not in exempt]
+    scored = [r for r in scored if r["expected_behavior"] not in exempt]
     stratum = lambda r: (r["expected_behavior"], r.get("doc_type") or "")  # noqa: E731
     n_s = Counter(stratum(r) for r in scored)
     cur = {st: {"dev": 0, "test": 0} for st in n_s}
