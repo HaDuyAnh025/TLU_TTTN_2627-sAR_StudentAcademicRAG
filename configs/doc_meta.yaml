@@ -662,8 +662,8 @@ docs:
     posted_date: '2025-10-23'
     issued_date: '2025-10-22'
     status: hieu_luc
-    khoa_tu: null
-    khoa_den: null
+    khoa_tu: 35
+    khoa_den: 37
     nganh: null
     goi_y_khoa: []
     bac_dao_tao: dai_hoc
@@ -1141,8 +1141,8 @@ docs:
     posted_date: '2025-10-29'
     issued_date: '2025-10-29'
     status: hieu_luc
-    khoa_tu: null
-    khoa_den: null
+    khoa_tu: 34
+    khoa_den: 34
     nganh: null
     goi_y_khoa: []
     bac_dao_tao: dai_hoc
