@@ -74,7 +74,7 @@ def read_table(path: Path, sheet: str | None = None) -> list[dict]:
     return [r for _, rows in read_tables(path, sheet) for r in rows]
 
 
-def parse_suggestion(row: dict, source: str) -> dict:
+def parse_suggestion(row: dict, source: str, override: bool = False) -> dict:
     col = next((c for c in ACTION_COLS if (row.get(c) or "").strip()), None)
     act = (row.get(col) or "").strip().lower() if col else ""
     sg = {"source": source, "time": T.now(), "ly_do": (row.get("ly_do") or row.get("ly_do_ghi_de") or row.get("ghi_chu") or "").strip()}
@@ -109,9 +109,10 @@ def parse_suggestion(row: dict, source: str) -> dict:
     if bac and bac not in BAC_OK:
         raise ValueError(f"user_ctx_bac_moi không hợp lệ: '{bac}' (một trong {sorted(BAC_OK)})")
     sg["user_ctx_bac_moi"] = bac
-    up = sg["ly_do"].upper()
+    # từ khóa cảnh báo CHỈ xét trong ly_do của nguồn ghi đè (người duyệt); ghi chú/kết quả của chatbot có thể nói "đã làm xong"
+    up = sg["ly_do"].upper() if override else ""
     sg["canh_bao"] = [k for k in WARN_KEYS if k in up]
-    sg["bat_chon_span"] = any(k in up for k in ("CHỌN SPAN", "CHỌN LẠI SPAN"))
+    sg["bat_chon_span"] = sg["action"] != "reject" and any(k in up for k in ("CHỌN SPAN", "CHỌN LẠI SPAN"))
     if not col and not any(sg[k] for k in ("cau_hoi_moi", "dap_an_moi", "expected_behavior_moi", "user_ctx_bac_moi")) and sg["user_ctx_khoa_moi"] is None:
         raise ValueError("dòng trống: không có đề xuất và không có trường *_moi")
     return sg
@@ -345,7 +346,7 @@ class Store:
             for i, (sheet_name, row) in enumerate(rows, 2):
                 qid = (row.get("id") or "").strip()
                 try:
-                    sug = parse_suggestion(row, source)
+                    sug = parse_suggestion(row, source, override_src or bool((row.get("ghi_de") or "").strip()))
                     r = self.by_id(qid)
                 except KeyError:
                     out["errors"].append({"id": qid, "dong": i, "sheet": sheet_name, "loi": "không có id này trong questions.jsonl"})
@@ -437,7 +438,7 @@ class Store:
             if not sg:
                 raise ValueError("câu này không có đề xuất")
             eff = [[e["doc_id"], e["char_start"], e["char_end"]] for e in (expected if expected is not None else r.get("expected") or [])]
-            if sg.get("bat_chon_span") and (not eff or eff == sg.get("span_baseline")):
+            if sg.get("bat_chon_span") and sg["action"] != "reject" and (not eff or eff == sg.get("span_baseline")):
                 raise ValueError("Đề xuất này yêu cầu CHỌN/CHỌN LẠI SPAN: " + ("chưa có span nào" if not eff else "span chưa được sửa so với lúc nhập")
                                  + ". Chọn span trên văn bản (kéo chuột) rồi mới xác nhận.")
             p: dict = {"note": note or f"đề xuất {sg['source']}: {sg.get('ly_do', '')}"[:300]}

@@ -141,6 +141,8 @@ def test_block_confirm_until_span_chosen_or_edited_and_bac_moi(store, tmp_path):
               COLS + ["user_ctx_bac_moi"])
     r = store.import_suggestions(f, "chatbot")
     assert [e["id"] for e in r["errors"]] == ["q3"]                      # bậc không hợp lệ
+    assert store.by_id("q2")["suggestion"]["canh_bao"] == [] and not store.by_id("q2")["suggestion"]["bat_chon_span"]   # chatbot: không xét từ khóa
+    store.import_suggestions(f, "nguoi_duyet_ghi_de")
     sg = store.by_id("q2")["suggestion"]
     assert sg["bat_chon_span"] and sg["canh_bao"] == ["CHỌN LẠI SPAN", "THÊM MỐC"]
     with pytest.raises(ValueError, match="CHỌN"):
@@ -174,3 +176,11 @@ def test_auto_checks_flag_student_list_tables_and_duplicate_docs(tmp_path, monke
     assert c["doc_id"] == "new" and c["quote"] == "| Ca 4 | 13h30 |"
     assert "auto_check" not in st.by_id("b") and st.by_id("a")["review"]["status"] == "pending"   # chỉ báo, không đổi gì
     T.clear_doc_cache()
+
+
+def test_reject_suggestion_is_never_blocked_by_choose_span(store, tmp_path):
+    f = tmp_path / "s.csv"
+    write_csv(f, [{"id": "q3", "de_xuat": "Loại", "ly_do": "CHỌN SPAN nhưng loại câu"}], COLS)
+    store.import_suggestions(f, "nguoi_duyet_ghi_de")
+    assert not store.by_id("q3")["suggestion"]["bat_chon_span"]
+    assert store.apply_suggestion("q3", "Lan")["status"] == "rejected"
