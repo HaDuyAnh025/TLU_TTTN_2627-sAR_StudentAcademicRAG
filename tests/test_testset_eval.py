@@ -27,15 +27,17 @@ IX = ix_with({"c_miss": ("A", 0, 90), "c_half": ("A", 150, 400), "c_full1": ("A"
 
 def test_coverage_threshold_and_doc_id_must_match():
     # c_half phủ 50/100 = 0.5 -> đúng bằng ngưỡng => trúng; c_small phủ 0.4 => không; c_other khác doc => 0
-    m = E.score_question(Q, ["c_miss", "c_other", "c_small", "c_half"], [], IX, 0.5)
+    m = E.score_question({"expected": [Q["expected"][0]]}, ["c_miss", "c_other", "c_small", "c_half"], [], IX, 0.5)
     assert m["first_hit_rank"] == 4 and m["mrr"] == 0.25
-    assert m["recall@3"] == 0.0 and m["recall@5"] == 0.5
+    assert m["recall@3"] == 0.0 and m["recall@5"] == 1.0
 
 
 def test_recall_at_k_over_multiple_spans_and_mrr():
     m = E.score_question(Q, ["c_miss", "c_full1", "c_other", "c_full2"], [], IX, 0.5)
-    assert m["mrr"] == 0.5                      # chunk trúng đầu tiên ở hạng 2
-    assert m["recall@1"] == 0.0 and m["recall@3"] == 0.5 and m["recall@5"] == 1.0   # span 2 chỉ được phủ ở hạng 4
+    assert m["mrr"] == 0.25                     # mọi span phải đạt: span 2 chỉ được phủ ở hạng 4
+    assert m["recall@1"] == 0.0 and m["recall@3"] == 0.5 and m["recall@5"] == 1.0
+    anym = E.score_question(dict(Q, expected_match="any"), ["c_miss", "c_full1", "c_other", "c_full2"], [], IX, 0.5)
+    assert anym["mrr"] == 0.5 and anym["recall@3"] == 1.0 and anym["recall@1"] == 0.0   # any: span nào đạt trước thì tính
     none = E.score_question(Q, ["c_miss", "c_other"], [], IX, 0.5)
     assert none["mrr"] == 0.0 and none["first_hit_rank"] is None and none["recall@5"] == 0.0
 
@@ -137,7 +139,7 @@ class FakeRt:
 def test_run_cell_scores_answer_and_records_signals_for_oos():
     q = {"id": "q1", "question": "?", "expected_behavior": "answer", "doc_type": "quy_che", "type": "factoid", "split": "dev", "flags": ["phu_thuoc_khoa"], **Q}
     rec = E.run_cell(FakeRt(), "c2", "c2", "hybrid_rerank", q, IX, 0.5, "char", {"A", "B"})
-    assert rec["scored"] and rec["metrics"]["recall@5"] == 1.0 and rec["metrics"]["mrr"] == 1.0 and rec["signals"]["max_rerank_logit"] == 2.5
+    assert rec["scored"] and rec["metrics"]["recall@5"] == 1.0 and rec["metrics"]["mrr"] == 0.5 and rec["signals"]["max_rerank_logit"] == 2.5
     assert rec["tags"] == ["phu_thuoc_khoa"] and rec["version_hit@5"] is True and rec["wrong_version_top1"] is False
     oos = {"id": "q2", "question": "thời tiết", "expected_behavior": "refuse", "doc_type": "ngoai_pham_vi", "type": "ngoai_pham_vi", "split": "dev", "expected": []}
     r2 = E.run_cell(FakeRt(), "c2", "c2", "hybrid_rerank", oos, IX)
@@ -162,7 +164,7 @@ def test_aggregate_threshold_report_and_markdown():
             per.append(E.run_cell(rt, "c2", "c2", mode, q, IX))
     summ = E.aggregate(per)
     allrow = next(r for r in summ if r["kind"] == "all" and r["mode"] == "hybrid")
-    assert allrow["n"] == 4 and allrow["mrr"] == 0.5 and allrow["recall@5"] == 0.5
+    assert allrow["n"] == 4 and allrow["mrr"] == 0.0 and allrow["recall@5"] == 0.5   # mọi span phải đạt: chỉ span 1 trúng nên MRR 0
     dt = {r["group"]: r["n"] for r in summ if r["kind"] == "doc_type" and r["mode"] == "hybrid"}
     assert dt == {"quy_che": 2, "ctdt": 2}
     table, curves = E.threshold_report(per)
@@ -200,3 +202,28 @@ def test_chunk_index_loads_jsonl_with_parents(tmp_path):
     pa.write_text(json.dumps({"parent_id": "a::d1", "embed_text": "abcdef", "content": "abcdef", "metadata": {"doc_id": "a", "char_start": 0, "char_end": 20}}) + "\n", encoding="utf-8")
     ix = E.ChunkIndex.load(ch, pa, with_content=True)
     assert ix.chunks["a::1"]["cs"] == 1 and ix.chunks["a::1"]["content"] == "ab" and ix.parents["a::d1"]["ce"] == 20
+
+
+def test_span_split_over_five_adjacent_chunks():
+    # span 100..200 chia cho 5 chunk liền kề 20 ký tự: không chunk nào đủ 50%, HỢP mới đủ (cần 3 chunk = 60%)
+    ix = ix_with({f"s{i}": ("A", 100 + 20 * i, 120 + 20 * i) for i in range(5)} | {"far": ("A", 900, 950), "oth": ("B", 100, 200)})
+    q = {"expected": [{"doc_id": "A", "char_start": 100, "char_end": 200, "quote": "q"}]}
+    assert E.score_question(q, ["s0"], [], ix, 0.5)["recall@1"] == 0.0
+    rank = ["far", "s0", "oth", "s1", "s2", "s3", "s4"]     # chunk khác doc không góp phần; s0+s1+s2 = 60% ở hạng 5
+    m = E.score_question(q, rank, [], ix, 0.5)
+    assert m["first_hit_rank"] == 5 and m["mrr"] == 0.2
+    assert m["recall@3"] == 0.0 and m["recall@5"] == 1.0
+    # đúng 50%: 2.5 chunk -> chunk 20 ký tự x 2 = 40% chưa đủ; thêm 1 = 60%
+    assert E.score_question(q, ["s0", "s1"], [], ix, 0.5)["recall@5"] == 0.0
+    # chunk trùng/chồng nhau không bị đếm hai lần
+    ix2 = ix_with({"d1": ("A", 100, 140), "d2": ("A", 100, 140), "d3": ("A", 120, 150)})
+    assert E.score_question(q, ["d1", "d2"], [], ix2, 0.5)["recall@5"] == 0.0
+    assert E.score_question(q, ["d1", "d2", "d3"], [], ix2, 0.5)["recall@5"] == 1.0      # hợp 100..150 = 50%
+    # all vs any với 2 span: span 2 là 5 chunk liền kề khác
+    q2 = {"expected": [q["expected"][0], {"doc_id": "A", "char_start": 900, "char_end": 950, "quote": "z"}]}
+    assert E.score_question(q2, ["s0", "s1", "s2"], [], ix, 0.5)["recall@5"] == 0.5
+    assert E.score_question(dict(q2, expected_match="any"), ["s0", "s1", "s2"], [], ix, 0.5)["recall@5"] == 1.0
+    # budget: 5 mục context liền kề
+    ctx = [{"id": f"s{i}", "parent": False, "truncated": False, "text": "t"} for i in range(5)]
+    assert E.score_question(q, [], ctx, ix, 0.5)["recall@budget"] == 1.0
+    assert E.score_question(q, [], ctx[:2], ix, 0.5)["recall@budget"] == 0.0

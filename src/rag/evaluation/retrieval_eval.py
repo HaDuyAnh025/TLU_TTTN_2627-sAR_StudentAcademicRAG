@@ -153,13 +153,39 @@ def score_question(q: dict, ranked_ids: list[str], ctx_items: list[dict], ix: Ch
     """Chỉ số của MỘT câu cho MỘT (cấu hình, chế độ). q["expected"] là các span; ranked_ids là hạng cuối (chunk_id)."""
     spans = q["expected"]
     n = len(spans)
-    cov = [[chunk_cover(ix.chunks[c], s, cov_mode) if c in ix.chunks else 0.0 for s in spans] for c in ranked_ids]  # [rank][span]
-    hit_rank = next((i + 1 for i, row in enumerate(cov) if any(v >= thr for v in row)), None)
-    out = {"mrr": 1.0 / hit_rank if hit_rank else 0.0, "first_hit_rank": hit_rank}
+    # Định nghĩa trúng (docs/eval_metrics.md): span trúng ở hạng r nếu HỢP các chunk hạng 1..r cùng doc_id phủ >= thr ký tự (text: token) của span.
+    span_rank: list[int | None] = []
+    for s in spans:
+        ivs: list[tuple[int, int]] = []
+        toks: set[str] = set()
+        st = content_tokens(s["quote"]) if cov_mode == "text" else set()
+        r_hit = None
+        for i, c in enumerate(ranked_ids):
+            rec = ix.chunks.get(c)
+            if rec is None or rec["doc_id"] != s["doc_id"]:
+                continue
+            if cov_mode == "text":
+                toks |= content_tokens(rec["content"] or "") & st
+                cv = len(toks) / len(st) if st else 0.0
+            else:
+                if rec["cs"] is None or rec["ce"] is None:
+                    continue
+                ivs.append((rec["cs"], rec["ce"]))
+                cv = T.union_coverage(ivs, (s["char_start"], s["char_end"]))
+            if cv >= thr:
+                r_hit = i + 1
+                break
+        span_rank.append(r_hit)
     any_mode = q.get("expected_match") == "any"   # span của bất kỳ phiên bản nào trúng là đủ (câu đã đổi từ ask_clarify sang answer)
+    ranks = [r for r in span_rank if r is not None]
+    if any_mode:
+        hit_rank = min(ranks) if ranks else None
+    else:   # mọi span đều phải đạt: hạng đầu tiên mà tất cả span đã đạt
+        hit_rank = max(ranks) if n and len(ranks) == n else None
+    out = {"mrr": 1.0 / hit_rank if hit_rank else 0.0, "first_hit_rank": hit_rank}
     agg = (lambda hits: 1.0 if hits else 0.0) if any_mode else (lambda hits: len(hits) / n)
     for k in ks:
-        out[f"recall@{k}"] = agg([j for j in range(n) if any(cov[i][j] >= thr for i in range(min(k, len(cov))))])
+        out[f"recall@{k}"] = agg([j for j in range(n) if span_rank[j] is not None and span_rank[j] <= k])
     # budget: hợp các mục context
     if cov_mode == "text":
         ctx_text = "\n".join((it.get("text") or "") for it in ctx_items)
