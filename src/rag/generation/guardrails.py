@@ -253,3 +253,33 @@ def parse_decision_json(text: str) -> dict | None:
     if not (isinstance(d["tra_loi_duoc"], bool) and isinstance(d["khac_theo_khoa"], bool) and isinstance(d["trich_dan"], str)):
         return None
     return d
+
+
+def _fuzzy_norm(s: str) -> str:
+    """NFC, lowercase, bỏ dấu câu (thành khoảng trắng), gộp khoảng trắng."""
+    import re
+    import unicodedata
+    s = unicodedata.normalize("NFC", s or "").lower()
+    return " ".join(re.sub(r"[^\w\s]|_", " ", s).split())
+
+
+def quote_match(quote: str, passages: list[str], mode: str = "exact", threshold: float = 90.0) -> dict:
+    """Kiểm trích dẫn của v5_json_quote. exact: chuỗi con nguyên văn (NFC + gộp khoảng trắng).
+    fuzzy: rapidfuzz.fuzz.partial_ratio(quote, nội dung từng chunk) >= threshold với ÍT NHẤT 1 chunk (sau chuẩn hóa NFC, lowercase, bỏ dấu câu);
+    thêm chốt tất định: mọi số trong trích dẫn phải có trong chính chunk khớp nhất (lệch 1 chữ số vẫn đạt điểm cao nên không thể chỉ dựa vào điểm).
+    Trả {ok, mode, score (cao nhất), chunk (số thứ tự [k] từ 1 của chunk điểm cao nhất), numbers_ok}."""
+    if mode != "fuzzy":
+        ok = quote_in_context(quote, passages)
+        return {"ok": ok, "mode": "exact", "score": 100.0 if ok else 0.0, "chunk": None, "numbers_ok": None}
+    import re
+    from rapidfuzz import fuzz
+    q = _fuzzy_norm(quote)
+    if not q or not passages:
+        return {"ok": False, "mode": "fuzzy", "score": 0.0, "chunk": None, "numbers_ok": None, "threshold": threshold}
+    scores = [fuzz.partial_ratio(q, _fuzzy_norm(p)) for p in passages]
+    best = max(range(len(scores)), key=lambda i: scores[i])
+    nums = re.findall(r"\d+", q)
+    ctx_nums = set(re.findall(r"\d+", _fuzzy_norm(passages[best])))
+    numbers_ok = all(n in ctx_nums for n in nums)
+    return {"ok": scores[best] >= threshold and numbers_ok, "mode": "fuzzy", "score": round(float(scores[best]), 1), "chunk": best + 1,
+            "numbers_ok": numbers_ok, "threshold": threshold}

@@ -304,8 +304,11 @@ class Pipeline:
                 return refuse(msg, "need_khoa", followup=fu, behavior="ask_clarify")
             if not d["tra_loi_duoc"]:
                 return refuse(P.MSG_LOW_SCORE.format(contact=self.contact_for(query)), "not_in_context")
-            quote_ok = G.quote_in_context(d["trich_dan"], [i["text"] for i in items])
+            qm = G.quote_match(d["trich_dan"], [i["text"] for i in items], cfg.get("version_decision_quote_match", "exact"),
+                               float(cfg.get("quote_fuzzy_threshold", 90)))
+            quote_ok = qm["ok"]
             checks["version_decision"]["quote_ok"] = quote_ok
+            checks["version_decision"]["quote_match"] = qm
             if not quote_ok:
                 return refuse(P.MSG_LOW_SCORE.format(contact=self.contact_for(query)), "quote_not_in_context")
             if d["khac_theo_khoa"]:

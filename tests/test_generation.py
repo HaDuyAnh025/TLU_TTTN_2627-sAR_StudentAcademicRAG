@@ -694,3 +694,41 @@ def test_v4_text_still_works_unchanged_when_selected():
     llm = FakeLLM("HÀNH VI: KHÁC_THEO_KHÓA")
     r = pipe4(VERS, llm, groups={}, version_decision="v4_text").answer("Tối đa bao nhiêu tín chỉ?")
     assert r.behavior == "ask_clarify" and len(llm.calls) == 1 and "response_format" not in llm.kwargs[0]
+
+
+# ------------------------------------------------------------------------------------------------ v5 quote_match fuzzy
+def test_quote_match_fuzzy_paraphrase_passes_fabricated_number_fails():
+    ctx = ["Điều 10. Sinh viên được đăng ký tối đa 18 tín chỉ trong một học kỳ chính, không kể học phần Giáo dục thể chất."]
+    ok = G.quote_match("được đăng ký tối đa 18 tín chỉ", ctx, "fuzzy", 90)  # diễn đạt lại nhẹ (bỏ chủ ngữ, không hoa)
+    assert ok["ok"] and ok["mode"] == "fuzzy" and ok["chunk"] == 1 and ok["score"] >= 90 and ok["numbers_ok"] is True
+    assert G.quote_match("Sinh viên được đăng ký tối đa 18 tín chỉ.", ctx, "fuzzy", 90)["ok"]  # khác hoa/dấu câu
+    assert not G.quote_match("được đăng ký tối đa 24 tín chỉ", ctx, "fuzzy", 90)["ok"]  # số không có trong chunk -> không qua, dù điểm cao
+    assert G.quote_match("được đăng ký tối đa 24 tín chỉ", ctx, "fuzzy", 90)["numbers_ok"] is False
+    assert not G.quote_match("Sinh viên được mượn tối đa mười cuốn sách ở thư viện", ctx, "fuzzy", 90)["ok"]
+    assert not G.quote_match("", ctx, "fuzzy", 90)["ok"]
+    # exact vẫn nghiêm ngặt: cùng câu diễn đạt lại không qua
+    assert not G.quote_match("Được đăng ký tối đa 18 tín chỉ.", ctx, "exact")["ok"] and G.quote_match("đăng ký tối đa 18 tín chỉ", ctx, "exact")["ok"]
+
+
+def test_quote_match_fuzzy_reports_best_chunk():
+    ctx = ["Học phí học lại là 650.000 đồng.", "Tối đa 25 tín chỉ một học kỳ."]
+    r = G.quote_match("tối đa 25 tín chỉ", ctx, "fuzzy", 90)
+    assert r["ok"] and r["chunk"] == 2 and r["score"] == 100.0
+
+
+def test_v5_pipeline_fuzzy_mode_accepts_light_paraphrase_and_logs_score():
+    quote = "điều 10 tối đa 25 tín chỉ"  # nguyên văn là "Điều 10. Tối đa 25 tín chỉ." (khác hoa/dấu câu)
+    llm = FakeLLM(j(q=quote), ANS5)
+    r = pipe5(llm, version_decision_quote_match="fuzzy").answer("Tối đa bao nhiêu tín chỉ?")
+    qm = r.checks["version_decision"]["quote_match"]
+    assert qm["mode"] == "fuzzy" and qm["chunk"] >= 1 and qm["score"] >= 90 and r.checks["version_decision"]["quote_ok"] is True
+    r2 = pipe5(FakeLLM(j(q="điều 10 tối đa 31 tín chỉ")), version_decision_quote_match="fuzzy").answer("Tối đa bao nhiêu tín chỉ?")
+    assert r2.reason == "quote_not_in_context"
+    r3 = pipe5(FakeLLM(j(q=quote))).answer("Tối đa bao nhiêu tín chỉ?")  # mặc định exact: diễn đạt lại không qua
+    assert r3.reason == "quote_not_in_context" and r3.checks["version_decision"]["quote_match"]["mode"] == "exact"
+
+
+def test_quote_match_defaults_in_config():
+    from rag.generation.llm import llm_config
+    c = llm_config()
+    assert c["version_decision_quote_match"] == "exact" and c["quote_fuzzy_threshold"] == 90
