@@ -187,6 +187,8 @@ class Pipeline:
         rf = self.cfg.get("refusal") or {}
         if rf.get("min_dense_cosine") is not None and res.max_dense_cosine is not None and res.max_dense_cosine < rf["min_dense_cosine"]:
             return "low_score"
+        if rf.get("min_bm25") is not None and res.max_bm25 is not None and res.max_bm25 < rf["min_bm25"]:
+            return "low_score"
         if rf.get("min_rerank_logit") is not None and res.max_rerank_logit is not None and res.max_rerank_logit < rf["min_rerank_logit"]:
             return "low_score"
         return None
@@ -199,7 +201,7 @@ class Pipeline:
         items, cites = self._items(res)
         rf = self.cfg.get("refusal") or {}
         checks = {"relevance_gate": {"max_dense_cosine": res.max_dense_cosine, "max_bm25": res.max_bm25, "max_rerank_logit": res.max_rerank_logit,
-                                     "min_dense_cosine": rf.get("min_dense_cosine"), "min_rerank_logit": rf.get("min_rerank_logit")}}
+                                     "min_dense_cosine": rf.get("min_dense_cosine"), "min_bm25": rf.get("min_bm25"), "min_rerank_logit": rf.get("min_rerank_logit")}}
         if not items:
             return Plan(res, summary, items, cites, "refuse_no_results", checks=checks)
         if self.gate_reason(res):

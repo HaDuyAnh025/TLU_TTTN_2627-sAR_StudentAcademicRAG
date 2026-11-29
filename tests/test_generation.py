@@ -375,7 +375,7 @@ def test_prompt_v2_puts_pages_in_context_header_and_v1_unchanged():
 def test_real_config_threshold_and_defaults():
     from rag.generation.llm import llm_config
     c = llm_config()
-    assert c["refusal"]["min_dense_cosine"] == 0.45 and c["refusal"]["min_rerank_logit"] is None
+    assert c["refusal"]["min_dense_cosine"] == 0.4640 and c["refusal"]["min_bm25"] == 18.04 and c["refusal"]["min_rerank_logit"] is None
     assert c["prompt_version"] == "v4" and c["multi_version"] == "llm_decide" and c["version_top_n"] == 5
     assert c["retrieval"]["mode"] == "hybrid" and c["price_per_1m_tokens"] == {"input": 0.15, "output": 0.6}
 
@@ -732,3 +732,12 @@ def test_quote_match_defaults_in_config():
     from rag.generation.llm import llm_config
     c = llm_config()
     assert c["version_decision_quote_match"] == "exact" and c["quote_fuzzy_threshold"] == 90
+
+
+def test_gate_dense_or_bm25_below_threshold_refuses():
+    rf = {"min_dense_cosine": 0.4640, "min_bm25": 18.04, "min_rerank_logit": None}
+    assert pipe(refusal=rf, retr_kw={"dense": 0.60, "bm25": 20.0}).answer("Học phí học lại?").behavior == "answer"
+    r = pipe(refusal=rf, retr_kw={"dense": 0.60, "bm25": 10.0}).answer("Học phí học lại?")  # bm25 thấp, cosine cao: HOẶC -> refuse
+    assert r.behavior == "refuse" and r.reason == "low_score"
+    assert pipe(refusal=rf, retr_kw={"dense": 0.40, "bm25": 30.0}).answer("Học phí học lại?").reason == "low_score"
+    assert pipe(refusal={**rf, "min_bm25": None}, retr_kw={"dense": 0.60, "bm25": 1.0}).answer("Học phí học lại?").behavior == "answer"  # null = tắt
