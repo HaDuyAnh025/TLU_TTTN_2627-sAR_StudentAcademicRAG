@@ -128,3 +128,31 @@ def test_merge_reviews_takes_latest_reviewed_and_adds_new():
     by = {q["id"]: q for q in merged}
     assert by["q1"]["review"]["status"] == "rejected" and st["conflicts"] == 1 and st["added"] == 1
     assert by["q2"]["review"]["status"] == "pending" and "qh_b_001" in by
+
+
+def test_assign_splits_cfg():
+    def mk(i, beh, dt, doc, human=False):
+        q = T.new_question(id=i, expected_behavior=beh, doc_type=dt, expected=[{"doc_id": doc, "char_start": 0, "char_end": 5, "quote": "x"}] if doc else [],
+                           review={"status": "accepted", "reviewer": "a", "time": "", "note": ""})
+        if human:
+            q["created_by"] = "human"
+        return q
+    rows = [mk(f"a{i:02d}", "answer", "quy_che", f"d{i // 3}") for i in range(30)]          # 10 nhóm x 3 câu
+    rows += [mk(f"r{i:02d}", "refuse", "ngoai_pham_vi", None) for i in range(10)]
+    rows += [mk(f"c{i}", "ask_clarify_or_multi_version", "quy_che", f"d{i}") for i in range(4)]
+    rows += [mk("h1", "answer", "quy_che", "d0", human=True)]
+    cfg = {"dev_frac": {"answer": 0.3, "refuse": 0.5, "ask_clarify_or_multi_version": 0.5}, "human": "test", "group_by": "doc"}
+    T.assign_splits(rows, 42, 0.3, split_cfg=cfg)
+    sp = {r["id"]: r["split"] for r in rows}
+    assert sp["h1"] == "test"
+    assert sum(1 for i in range(10) if sp[f"r{i:02d}"] == "dev") == 5
+    assert len({sp[f"a{i:02d}"] for i in range(3)}) == 1          # cùng doc cùng split
+    dev_ans = sum(1 for i in range(30) if sp[f"a{i:02d}"] == "dev")
+    assert 6 <= dev_ans <= 12
+    rows2 = [dict(r, split="") for r in rows]
+    T.assign_splits(rows2, 42, 0.3, split_cfg=cfg)
+    assert {r["id"]: r["split"] for r in rows2} == sp              # ổn định theo seed
+    first = dict(sp)
+    rows3 = [dict(r) for r in rows]
+    T.assign_splits(rows3, 7, 0.3, split_cfg=cfg)
+    assert {r["id"]: r["split"] for r in rows3} == first           # đã có split thì giữ nguyên

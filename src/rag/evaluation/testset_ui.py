@@ -291,6 +291,9 @@ class Store:
                 r["expected_match"] = "any"   # span của BẤT KỲ phiên bản nào cũng tính là trúng (bộ chấm)
             elif p["expected_behavior"] != "answer":
                 r.pop("expected_match", None)
+        if r.get("expected") and not r.get("doc_type"):
+            r["doc_type"] = self.meta().get(r["expected"][0]["doc_id"], {}).get("doc_type") or ""
+            changed.append("doc_type")
         if changed and r.get("expected"):
             r["lexical_overlap"] = T.recompute_overlap(r, self.docs_dir)
         return changed
@@ -309,6 +312,8 @@ class Store:
             if action in ("accept", "edit"):
                 if r["expected_behavior"] in ("answer",) and not r.get("expected"):
                     raise ValueError("câu cần trả lời phải có ít nhất 1 span đáp án")
+                if r["expected_behavior"].startswith("ask_clarify") and len({e["doc_id"] for e in r.get("expected") or []}) < 2:
+                    raise ValueError("ask_clarify cần span ở >= 2 tài liệu (mỗi phiên bản một span); chọn thêm span ở tài liệu khác (ô 'Mở tài liệu khác')")
                 if r["type"] == "nhieu_doan" and len(r.get("expected") or []) < 2:
                     raise ValueError("loại nhieu_doan cần >= 2 span")
                 if "kien_thuc_chung" in r.get("flags", []) and p.get("xac_nhan_kien_thuc_chung") is None and action == "accept":
@@ -772,9 +777,13 @@ function viewQ(d){const q=cur;const oos=q.expected_behavior==='refuse';
  <div class="row"><button class="b ok" id="a_ok">Chấp nhận (A)</button><button class="b pri" id="a_ed">Lưu bản sửa (E)</button><select id="rs">${Object.entries(d.reasons).map(([k,v])=>`<option value="${k}">${esc(v)}</option>`).join('')}</select><button class="b bad" id="a_rj">Loại (R)</button><button class="b" id="a_un">Không chắc (U)</button>
  <input id="note" size="30" placeholder="ghi chú" value="${esc(q.review.note||'')}"><button class="b" id="a_pv">◀ K</button><button class="b" id="a_nx">J ▶</button></div></div>
  ${oos?'':`<div class="card"><div class="row"><b id="dtitle"></b><span class="hint" id="dinfo"></span><button class="b" id="d_more">Mở rộng ±</button><button class="b" id="d_full">Toàn văn</button></div>
+ <div class="row">Mở tài liệu khác: <select id="p_dt"><option value="">mọi loại</option>${state.doc_types.map(x=>`<option>${x}</option>`).join('')}</select><input id="p_s" size="26" placeholder="tìm theo tiêu đề / mã"><button class="b" id="p_go">Tìm</button><span class="hint">span của cùng một câu có thể nằm ở nhiều tài liệu (ask_clarify)</span></div><div id="p_list" style="max-height:140px;overflow:auto"></div>
  <div class="hint">Kéo chuột chọn đoạn trên văn bản, rồi bấm nút bên dưới.</div><div id="doc"></div></div>`}`;
  $('a_ok').onclick=()=>act('accept');$('a_ed').onclick=()=>act('edit');$('a_rj').onclick=()=>act('reject');$('a_un').onclick=()=>act('unsure');$('a_nx').onclick=()=>go(1);$('a_pv').onclick=()=>go(-1);
- if(oos){$('pr').onclick=probe}else{drawDoc();bindSel()}}
+ if(oos){$('pr').onclick=probe}else{drawDoc();bindSel();bindPick(!docv)}}
+function bindPick(first){$('p_go').onclick=findDocs2;$('p_s').onkeydown=e=>{if(e.key==='Enter')findDocs2()};$('p_s').onkeyup=e=>e.stopPropagation();if(first)findDocs2()}
+async function findDocs2(){const l=await api(`/api/docs?doc_type=${encodeURIComponent($('p_dt').value)}&q=${encodeURIComponent($('p_s').value)}`);$('p_list').innerHTML=l.map(d=>`<div class="it" style="cursor:pointer;padding:3px" data-d="${esc(d.doc_id)}"><span class="chip">${esc(d.doc_type)}</span> ${esc(d.title)}</div>`).join('')||'<span class="hint">không có tài liệu khớp</span>';
+ for(const e of $('p_list').querySelectorAll('.it'))e.onclick=async()=>{docv=await api(`/api/doc?doc_id=${encodeURIComponent(e.dataset.d)}&full=1`);sel=null;repl=-1;window._scrolled=1;$('selinfo').textContent='chưa chọn vùng';drawDoc()}}
 function autoUI(q){const a=q.auto_check;if(!a)return'';let h='';
  if(a.loai_danh_sach_sv)h+=`<div><b style="color:#cf222e">Tự động: nên LOẠI</b> — ${esc(a.loai_danh_sach_sv.ly_do)}</div>`;
  if(a.chuyen_span){const ok=a.chuyen_span.every(m=>m.den);h+=`<div><b style="color:#9a6700">Tự động: span thuộc tài liệu sắp bị loại (trùng)</b> — ${ok?'đã tìm thấy cùng đoạn ở bản còn giữ':'<span class="err">không tìm thấy cùng đoạn ở bản còn giữ</span>'}`+
@@ -790,13 +799,13 @@ window.applySug=async()=>{const r=await api('/api/suggestion/apply',{id:cur.id,r
 function spansUI(){const ex=cur.expected||[];return `<div class="hint">Span đáp án (${ex.length})</div><div id="spans">${ex.map((e,i)=>spanRow(e,i)).join('')||'<span class="err">chưa có span</span>'}</div>
  <div class="row"><button class="b" id="s_add">+ Thêm vùng chọn làm span mới</button><button class="b" id="s_rep" disabled>Thay span đang chọn bằng vùng chọn</button><span id="selinfo" class="hint">chưa chọn vùng</span></div>`}
 function spanRow(e,i){return `<div class="spanrow" data-i="${i}"><b>#${i+1}</b><span>${esc(e.doc_id.slice(0,14))} [${e.char_start}-${e.char_end}]</span><q>${esc((e.quote||'').slice(0,220))}</q><button class="b" onclick="pickSpan(${i})">chọn</button><button class="b" onclick="delSpan(${i})">xóa</button></div>`}
-window.pickSpan=i=>{repl=i;$('s_rep').disabled=!sel;$('selinfo').textContent=`đang chọn span #${i+1}`+(sel?`; vùng chọn [${sel.s}-${sel.e}]`:'');drawDoc();const m=document.querySelector('mark.cur');if(m)m.scrollIntoView({block:'center'})};
+window.pickSpan=async i=>{const sp=cur.expected[i];if(sp&&(!docv||docv.doc_id!==sp.doc_id)){docv=await api(`/api/doc?doc_id=${encodeURIComponent(sp.doc_id)}&start=${sp.char_start}&end=${sp.char_end}`);sel=null;window._scrolled=0}repl=i;$('s_rep').disabled=!sel;$('selinfo').textContent=`đang chọn span #${i+1}`+(sel?`; vùng chọn [${sel.s}-${sel.e}]`:'');drawDoc();const m=document.querySelector('mark.cur');if(m)m.scrollIntoView({block:'center'})};
 window.delSpan=i=>{cur.expected.splice(i,1);repl=-1;refreshSpans()};
 function refreshSpans(){$('spans').innerHTML=cur.expected.map((e,i)=>spanRow(e,i)).join('')||'<span class="err">chưa có span</span>';drawDoc();bindSpanBtns()}
 function bindSpanBtns(){if($('s_add'))$('s_add').onclick=()=>{if(!sel)return flash('Chưa chọn vùng trên văn bản',1);cur.expected.push({doc_id:docv.doc_id,char_start:sel.s,char_end:sel.e,quote:docv_text(sel.s,sel.e)});sel=null;refreshSpans()};
  if($('s_rep'))$('s_rep').onclick=()=>{if(!sel||repl<0)return flash('Chọn một span và một vùng',1);cur.expected[repl]={doc_id:docv.doc_id,char_start:sel.s,char_end:sel.e,quote:docv_text(sel.s,sel.e)};sel=null;repl=-1;refreshSpans()}}
 function docv_text(s,e){return docv.text.slice(s-docv.offset,e-docv.offset)}
-function drawDoc(){if(!docv||!$('doc'))return;$('dtitle').textContent=docv.title.slice(0,100);$('dinfo').textContent=`${docv.doc_type} · ${docv.status} · khóa ${docv.khoa.map(x=>x??'∞').join('–')} · ${docv.total} ký tự`;
+function drawDoc(){if($('doc')&&!docv){$('dtitle').textContent='';$('dinfo').textContent='';$('doc').innerHTML='<span class="hint">Chưa mở tài liệu: tìm và bấm chọn một tài liệu ở trên để chọn span.</span>';return}if(!docv||!$('doc'))return;$('dtitle').textContent=docv.title.slice(0,100);$('dinfo').textContent=`${docv.doc_type} · ${docv.status} · khóa ${docv.khoa.map(x=>x??'∞').join('–')} · ${docv.total} ký tự`;
  const hl=[];(cur.expected||[]).forEach((e,i)=>{if(e.doc_id===docv.doc_id)hl.push({s:e.char_start,e:e.char_end,c:i===repl?'cur':'sp'})});if(sel)hl.push({s:sel.s,e:sel.e,c:'sel'});renderDoc($('doc'),docv.text,docv.offset,hl);
  const m=$('doc').querySelector('mark.sp,mark.cur');if(m&&!window._scrolled){m.scrollIntoView({block:'center'});window._scrolled=1}}
 function renderDoc(el,text,base,hl){const pts=new Set([0,text.length]);for(const h of hl){pts.add(Math.max(0,Math.min(text.length,h.s-base)));pts.add(Math.max(0,Math.min(text.length,h.e-base)))}
@@ -807,8 +816,8 @@ function selOff(root){const s=getSelection();if(!s.rangeCount||s.isCollapsed)ret
  const f=(n,o,end)=>{if(n.nodeType===3){const p=go0(n);return p?+p.dataset.o+o:null}const ch=n.childNodes[o];if(ch){const p=ch.nodeType===1&&ch.dataset&&ch.dataset.o!=null?ch:go0(ch);return p?+p.dataset.o:null}const l=n.lastChild;return l&&l.dataset?+l.dataset.o+l.textContent.length:null};
  const a=f(r.startContainer,r.startOffset),b=f(r.endContainer,r.endOffset);if(a==null||b==null||b<=a)return null;return{s:a,e:b}}
 function bindSel(){bindSpanBtns();const d=$('doc');if(!d)return;d.onmouseup=()=>{const o=selOff(d);if(!o)return;sel=o;getSelection().removeAllRanges();$('selinfo').textContent=`vùng chọn [${o.s}-${o.e}] (${o.e-o.s} ký tự)`+(repl>=0?`; thay span #${repl+1}`:'');if($('s_rep'))$('s_rep').disabled=repl<0;drawDoc()};
- $('d_more').onclick=async()=>{const e=cur.expected[0]||{char_start:0,char_end:0};docv=await api(`/api/doc?doc_id=${docv.doc_id}&start=${docv.offset}&end=${docv.offset+docv.text.length}&pad=3000`);drawDoc()};
- $('d_full').onclick=async()=>{docv=await api(`/api/doc?doc_id=${docv.doc_id}&full=1`);drawDoc()}}
+ $('d_more').onclick=async()=>{if(!docv)return flash('Chưa mở tài liệu',1);docv=await api(`/api/doc?doc_id=${docv.doc_id}&start=${docv.offset}&end=${docv.offset+docv.text.length}&pad=3000`);drawDoc()};
+ $('d_full').onclick=async()=>{if(!docv)return flash('Chưa mở tài liệu',1);docv=await api(`/api/doc?doc_id=${docv.doc_id}&full=1`);drawDoc()}}
 function collect(){const q={id:cur.id,question:$('q_q').value,type:$('q_t').value,khoa:$('q_k').value.trim()===''?null:$('q_k').value.trim(),expected_behavior:$('q_b').value,note:$('note').value,reason:$('rs').value,reviewer:$('who').value};
  if($('q_a'))q.answer_ref=$('q_a').value;if(cur.expected_behavior!=='refuse'&&$('q_b').value==='refuse')q.expected=[];else if($('spans'))q.expected=cur.expected.map(e=>({doc_id:e.doc_id,char_start:e.char_start,char_end:e.char_end}));
  if($('x_kt'))q.xac_nhan_kien_thuc_chung=$('x_kt').checked||null;if($('x_ten'))q.xac_nhan_ten=$('x_ten').checked||null;return q}

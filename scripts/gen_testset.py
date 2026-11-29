@@ -105,7 +105,7 @@ def main() -> None:
         return print_stats(T.load_questions(qpath))
     if a.split:
         rows = T.load_questions(qpath)
-        added = T.assign_splits(rows, cfg["seed"], cfg["dev_frac"])
+        added = T.assign_splits(rows, cfg["seed"], cfg["dev_frac"], split_cfg=cfg.get("split"))
         T.save_questions(rows, qpath)
         print(f"Đã gán split: {added}. Tập test CHỈ chạy cuối để báo cáo; KHÔNG chỉnh tham số trên test.")
         return print_stats(rows)

@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import random
+from collections import Counter
 import re
 import unicodedata
 from datetime import datetime
@@ -352,12 +353,79 @@ def fix_span(e: dict, docs_dir: Path | None = None) -> dict:
 
 
 # ------------------------------------------------------------------ chia dev/test
-def assign_splits(rows: list[dict], seed: int = 42, dev_frac: float = 0.3, statuses=SCORED) -> dict[str, int]:
-    """Gán split cho các câu accepted/edited CHƯA có split, phân tầng theo (type, doc_type), ổn định theo seed.
+def _is_human(r: dict) -> bool:
+    return r.get("created_by") == "human" or r.get("source") == "human"
 
-    Câu đã có split được GIỮ NGUYÊN (đã chạy tham số trên dev thì không đổi tập). Mỗi tầng: số dev mục tiêu = làm tròn dev_frac*n,
-    trừ đi số dev đã có; phần dư làm tròn được dồn sang tầng sau (carry) để tổng gần đúng 30%. Trả {split: số câu mới gán}.
-    """
+
+def assign_splits(rows: list[dict], seed: int = 42, dev_frac: float = 0.3, statuses=SCORED, split_cfg: dict | None = None) -> dict[str, int]:
+    """Gán split cho các câu accepted/edited CHƯA có split. Câu đã có split được GIỮ NGUYÊN (đã chạy tham số trên dev thì không đổi tập).
+
+    split_cfg=None: kiểu cũ - phân tầng (type, doc_type), dev_frac chung.
+    split_cfg (configs/testset.yaml: split):
+      dev_frac: {answer: 0.3, refuse: 0.5, ask_clarify_or_multi_version: 0.5}   # theo expected_behavior
+      human: test            # câu người viết: toàn bộ vào test (không dùng để chỉnh tham số)
+      group_by: doc          # cùng doc_id (câu cùng tài liệu = cùng đợt) thì cùng split
+    Phân tầng theo expected_behavior x doc_type. Nhóm (cùng doc_id chính = doc của span đầu) được gán NGUYÊN khối: duyệt nhóm lớn trước,
+    mỗi nhóm vào bên làm sai số so với mục tiêu từng tầng nhỏ hơn; hòa thì theo seed. Câu refuse không có tài liệu: mỗi câu một nhóm.
+    Trả {split: số câu mới gán}."""
+    if split_cfg is None:
+        return _assign_splits_by_type(rows, seed, dev_frac, statuses)
+    fr = {k: float(v) for k, v in (split_cfg.get("dev_frac") or {}).items()}
+    default = float(split_cfg.get("dev_frac_default", dev_frac))
+    added = {"dev": 0, "test": 0}
+    todo = []
+    for r in rows:
+        if r["review"]["status"] not in statuses or r.get("split"):
+            continue
+        if _is_human(r) and split_cfg.get("human", "test") == "test":
+            r["split"] = "test"
+            added["test"] += 1
+        else:
+            todo.append(r)
+    scored = [r for r in rows if r["review"]["status"] in statuses and not _is_human(r)]
+    stratum = lambda r: (r["expected_behavior"], r.get("doc_type") or "")  # noqa: E731
+    n_s = Counter(stratum(r) for r in scored)
+    cur = {st: {"dev": 0, "test": 0} for st in n_s}
+    for r in scored:
+        if r.get("split") in ("dev", "test"):
+            cur[stratum(r)][r["split"]] += 1
+    by_group: dict[str, list[dict]] = {}
+    for r in todo:
+        d = r["expected"][0]["doc_id"] if r.get("expected") else r["id"]
+        by_group.setdefault(d if split_cfg.get("group_by", "doc") == "doc" else r["id"], []).append(r)
+    # nhóm đã có thành viên được gán (từ lần trước) thì theo split đó
+    fixed = {}
+    for r in scored:
+        if r.get("split") in ("dev", "test"):
+            d = r["expected"][0]["doc_id"] if r.get("expected") else r["id"]
+            fixed.setdefault(d, r["split"])
+    rng = random.Random(f"{seed}|split")
+    keys = sorted(by_group)
+    rng.shuffle(keys)
+    keys.sort(key=lambda k: -len(by_group[k]))   # ổn định: nhóm lớn trước, hòa theo thứ tự xáo trộn theo seed
+    for k in keys:
+        grp = by_group[k]
+        if k in fixed:
+            side = fixed[k]
+        else:
+            cnt = Counter(stratum(r) for r in grp)
+            err = {}
+            for side in ("dev", "test"):
+                e = 0.0
+                for st, c in cnt.items():
+                    f = fr.get(st[0], default)
+                    tgt = (f if side == "dev" else 1 - f) * n_s[st]
+                    e += (cur[st][side] + c - tgt) ** 2 - (cur[st][side] - tgt) ** 2
+                err[side] = e
+            side = "dev" if err["dev"] < err["test"] else "test" if err["test"] < err["dev"] else rng.choice(["dev", "test"])
+        for r in grp:
+            r["split"] = side
+            cur[stratum(r)][side] += 1
+            added[side] += 1
+    return added
+
+
+def _assign_splits_by_type(rows: list[dict], seed: int, dev_frac: float, statuses) -> dict[str, int]:
     strata: dict[tuple[str, str], list[dict]] = {}
     for r in rows:
         if r["review"]["status"] in statuses:
