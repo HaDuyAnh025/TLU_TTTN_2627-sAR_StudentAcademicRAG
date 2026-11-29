@@ -88,9 +88,9 @@ def test_dedup_keeps_best_rank():
 # ------------------------------------------------------------------------------------------------ bộ lọc
 def test_filters_default_and_priority():
     f, a = build_filters(parse_query("học phí"), DEFAULTS)
-    assert a["bac_dao_tao"] == "dai_hoc" and a["status"] == "hieu_luc" and a["in_scope"] is True and a["khoa"] is None
+    assert a["bac_dao_tao"] == ["dai_hoc"] and a["nguon"]["bac_dao_tao"] == "default" and a["status"] == "hieu_luc" and a["in_scope"] is True and a["khoa"] is None
     f, a = build_filters(parse_query("học phí thạc sĩ", {"bac_dao_tao": "dai_hoc"}), DEFAULTS)
-    assert a["bac_dao_tao"] == "sau_dai_hoc"
+    assert a["bac_dao_tao"] == ["sau_dai_hoc", "dai_hoc"] and a["nguon"]["bac_dao_tao"] == "query"  # chữ trong câu hỏi: nới
     f, a = build_filters(parse_query("học phí khóa 39", {"khoa": 38}), DEFAULTS)
     assert a["khoa"] == 39 and a["nguon"]["khoa"] == "query"
 
@@ -160,7 +160,7 @@ def test_retrieve_modes_filters_dedup(tmp_path):
         ids = [c["chunk_id"] for c in res.final]
         assert {"a::1", "e::1"} & set(ids) and not {"b::1", "c::1", "d::1"} & set(ids), mode  # lọc khóa/bậc/trạng thái
         assert not ({"a::1", "e::1"} <= set(ids))  # khử trùng lặp
-        assert res.filters["khoa"] == 38 and res.filters["bac_dao_tao"] == "dai_hoc"
+        assert res.filters["khoa"] == 38 and res.filters["bac_dao_tao"] == ["dai_hoc"] and res.bac_source == "default"
         assert res.context["tokens"] <= res.context["budget"]
     res = rt.retrieve("Học phí học lại khóa 38 là bao nhiêu?", "c2", "hybrid_rerank")
     assert res.duplicates and res.duplicates[0]["dropped"] and res.max_rerank_score is not None
@@ -200,3 +200,36 @@ def test_c3_parent_expansion_and_budget(tmp_path):
     c2 = build_context(final, "c2", 1500, 20, db)  # không phải c3: dùng chính chunk
     assert [i["id"] for i in c2["items"]] == ["c1", "c2", "c3"] and not any(i["parent"] for i in c2["items"])
     assert sqlite3.connect(str(db)).execute("select count(*) from parents").fetchone()[0] == 2
+
+
+# ------------------------------------------------------------------------------------------------ bộ lọc bậc: nới theo chữ trong câu hỏi, chặt theo user_ctx
+def test_bac_filter_sources_and_strictness():
+    pq = parse_query("quy chế có áp dụng cho liên thông không")
+    assert pq.bac_filter == ["lien_thong", "dai_hoc"] and pq.bac_source == "query"
+    pq = parse_query("học phí kỳ phụ", {"bac_dao_tao": "lien_thong"})
+    assert pq.bac_filter == ["lien_thong"] and pq.bac_source == "user_ctx"
+    pq = parse_query("học phí liên thông", {"bac_dao_tao": "lien_thong"})  # user khai và câu hỏi cùng bậc: giữ chặt
+    assert pq.bac_filter == ["lien_thong"] and pq.bac_source == "user_ctx"
+    pq = parse_query("học phí vừa làm vừa học", {"bac_dao_tao": "dai_hoc"})
+    assert pq.bac_filter == ["vua_lam_vua_hoc", "dai_hoc"] and pq.bac_source == "query"
+    pq = parse_query("học phí")
+    assert pq.bac_filter == [] and pq.bac_source == "default"
+    _, a = build_filters(parse_query("học phí kỳ phụ", {"bac_dao_tao": "lien_thong"}), DEFAULTS)
+    assert a["bac_dao_tao"] == ["lien_thong"] and a["nguon"]["bac_dao_tao"] == "user_ctx"
+
+
+@pytest.mark.parametrize("bac_qc,bac_lt", [("dai_hoc", "lien_thong"), (["dai_hoc"], ["lien_thong"]), (["dai_hoc", "lien_thong"], ["lien_thong", "dai_hoc"])])
+def test_bac_filter_on_scalar_and_array_payload(tmp_path, bac_qc, bac_lt):
+    """MatchAny chạy cho cả payload chuỗi lẫn mảng."""
+    cs = [chunk("qc::1", "quy chế đào tạo áp dụng cho sinh viên liên thông và chính quy", doc="qc", bac=bac_qc, title="QUY CHẾ"),
+          chunk("hp::1", "học phí kỳ phụ liên thông mỗi tín chỉ", doc="hp_lt", bac=bac_lt, title="HỌC PHÍ LIÊN THÔNG"),
+          chunk("hp::2", "học phí kỳ phụ chính quy mỗi tín chỉ", doc="hp_dh", bac="dai_hoc", title="HỌC PHÍ ĐẠI HỌC")]
+    rt = make_retriever(cs, tmp_path)
+    r1 = rt.retrieve("quy chế có áp dụng cho liên thông không", "c2", "bm25")
+    assert "qc::1" in {c["chunk_id"] for c in r1.final} and r1.bac_source == "query"
+    r2 = rt.retrieve("học phí kỳ phụ", "c2", "bm25", {"bac_dao_tao": "lien_thong"})
+    ids2 = {c["payload"]["doc_id"] for c in r2.final}
+    assert r2.bac_source == "user_ctx" and "hp_lt" in ids2 and "hp_dh" not in ids2  # chặt: chỉ doc liên thông (qc chỉ có khi mảng có lien_thong)
+    r3 = rt.retrieve("học phí kỳ phụ", "c2", "bm25")
+    assert r3.bac_source == "default" and "hp_dh" in {c["payload"]["doc_id"] for c in r3.final}
+    assert ("hp_lt" in {c["payload"]["doc_id"] for c in r3.final}) == ("dai_hoc" in bac_lt)  # mặc định ["dai_hoc"]: doc liên thông thuần bị loại, doc có cả dai_hoc thì giữ

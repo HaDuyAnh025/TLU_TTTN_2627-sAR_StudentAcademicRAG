@@ -37,6 +37,7 @@ class RetrievalResult:
     max_rerank_logit: float | None = None                             # logit thô cao nhất (trước sigmoid); CHƯA đặt ngưỡng từ chối
     max_dense_cosine: float | None = None                             # cosine cao nhất trong truy vấn dense (None nếu mode không có dense)
     max_bm25: float | None = None                                     # điểm BM25 cao nhất trong truy vấn BM25 (None nếu mode không có BM25)
+    bac_source: str = "default"                                       # nguồn của bộ lọc bậc: query | user_ctx | default
     duplicates: list[dict] = field(default_factory=list)
     timings: dict[str, float] = field(default_factory=dict)           # giây
 
@@ -84,7 +85,7 @@ class Retriever:
         tm: dict[str, float] = {}
         pq = parse_query(query, user_ctx)
         flt, applied = build_filters(pq, r["default_filters"])
-        res = RetrievalResult(query=query, config=config, mode=mode, parsed_query=pq, filters=applied)
+        res = RetrievalResult(query=query, config=config, mode=mode, parsed_query=pq, filters=applied, bac_source=pq.bac_source)
         k = r["k_candidates"]
         by_id: dict[str, dict] = {}
         lists: dict[str, list[str]] = {}

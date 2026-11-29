@@ -23,6 +23,12 @@ class ParsedQuery:
     nam_hoc: str | None = None            # 2025_2026
     ma_hoc_phan: list[str] = field(default_factory=list)
     flags: dict = field(default_factory=dict)  # nguồn của khóa/bậc: "query" | "ctx"
+    bac_filter: list[str] = field(default_factory=list)  # bậc dùng để lọc: từ chữ trong câu hỏi -> [bậc, "dai_hoc"] (nới); từ user_ctx -> [bậc] (chặt); rỗng = mặc định
+
+    @property
+    def bac_source(self) -> str:
+        """query | user_ctx | default"""
+        return {"query": "query", "ctx": "user_ctx"}.get(self.flags.get("bac_dao_tao"), "default")
 
     @property
     def khoa_list(self) -> list[int]:
@@ -51,13 +57,19 @@ def parse_query(text: str, user_ctx: dict | None = None) -> ParsedQuery:
         khoa, flags["khoa"] = _ctx_khoa(ctx["khoa"]), "ctx"
 
     bac = next((b for b, rx in BAC_RULES if rx.search(low)), None)
-    if bac:
+    ctx_bac = ctx.get("bac_dao_tao") or None
+    bac_filter: list[str] = []
+    if bac and bac != ctx_bac:
+        # chữ trong câu hỏi (vd "liên thông"): NỚI, vì câu thường hỏi về chủ đề đó trong quy chế đại học
         flags["bac_dao_tao"] = "query"
-    elif ctx.get("bac_dao_tao"):
-        bac, flags["bac_dao_tao"] = ctx["bac_dao_tao"], "ctx"
+        bac_filter = list(dict.fromkeys([bac, "dai_hoc"]))
+    elif ctx_bac:
+        # người dùng tự khai: CHẶT (kể cả khi câu hỏi nhắc cùng bậc đó)
+        bac, flags["bac_dao_tao"] = ctx_bac, "ctx"
+        bac_filter = [ctx_bac]
 
     hk = N.find_hoc_ky(text)
     nh = N.find_nam_hoc(text)
     return ParsedQuery(text=text, khoa=khoa, bac_dao_tao=bac, hoc_ky=hk[0] if hk else None,
                        nam_hoc=f"{nh[0][0]}_{nh[0][1]}" if nh else None,
-                       ma_hoc_phan=list(dict.fromkeys(MA_HP_RE.findall(text))), flags=flags)
+                       ma_hoc_phan=list(dict.fromkeys(MA_HP_RE.findall(text))), flags=flags, bac_filter=bac_filter)

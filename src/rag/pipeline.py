@@ -70,7 +70,7 @@ def summarize_retrieval(res) -> dict:
     return {"config": res.config, "mode": res.mode,
             "parsed_query": {"khoa": pq.khoa, "bac_dao_tao": pq.bac_dao_tao, "hoc_ky": pq.hoc_ky, "nam_hoc": pq.nam_hoc,
                              "ma_hoc_phan": pq.ma_hoc_phan, "flags": pq.flags},
-            "filters": res.filters, "max_dense_cosine": res.max_dense_cosine, "max_bm25": res.max_bm25,
+            "filters": res.filters, "bac_source": getattr(res, "bac_source", "default"), "max_dense_cosine": res.max_dense_cosine, "max_bm25": res.max_bm25,
             "max_rerank_logit": res.max_rerank_logit, "max_rerank_score": res.max_rerank_score,
             "top": [{"chunk_id": c["chunk_id"], "doc_id": c["payload"]["doc_id"], "score": round(float(c["final_score"]), 4),
                      "khoa": [c["payload"].get("khoa_tu"), c["payload"].get("khoa_den")]} for c in res.final],
