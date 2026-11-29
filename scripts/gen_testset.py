@@ -76,6 +76,7 @@ def main() -> None:
     ap.add_argument("--split", action="store_true")
     ap.add_argument("--merge", nargs="+", metavar="FILE")
     ap.add_argument("--stats", action="store_true")
+    ap.add_argument("--freeze-dev", action="store_true", help="ghi data/eval/DEV_FROZEN.md (sha256 tập dev + số câu theo behavior x doc_type)")
     ap.add_argument("--check", action="store_true", help="thống kê theo trạng thái/behavior/doc_type + kiểm tự động các câu còn dùng (chỉ đọc)")
     ap.add_argument("--checklist", action="store_true", help="xuất data/eval/review_checklist.xlsx + .md (không đổi review.status)")
     ap.add_argument("--skip-frozen-check", action="store_true", help="bỏ kiểm FROZEN.md mới (chỉ để thử)")
@@ -94,6 +95,20 @@ def main() -> None:
         from rag.evaluation import review_checklist as RC
         r = RC.export(qpath, qpath.parent)
         print(f"Đã ghi {qpath.parent / 'review_checklist.xlsx'} (+ .md): {len(r['rows'])} câu; theo buổi: {dict(sorted(r['by_buoi'].items()))}")
+        return
+    if a.freeze_dev:
+        rows = T.load_questions(qpath)
+        fp = T.split_fingerprint(rows, "dev")
+        fz = Path(qpath).parent / "FROZEN.md"
+        lines = ["# DEV_FROZEN — tập câu dev đã chốt", "", f"Ghi lúc {T.now()}. Tập dev dùng để chỉnh tham số retrieval; KHÔNG sửa sau thời điểm này (sửa thì ghi lại file này và báo).", "",
+                 f"- Số câu dev: **{fp['n']}**", f"- sha256 (theo id + câu hỏi + user_ctx + expected_behavior + type + doc_type + answer_ref + expected_match + span doc_id/char_start/char_end, sắp theo id): `{fp['sha256']}`",
+                 f"- Quy tắc chia: configs/testset.yaml mục `split` (seed {cfg['seed']}); câu human vào test, ghi TESTSET_FROZEN sau khi có câu human.", "",
+                 "| expected_behavior | doc_type | số câu |", "|---|---|---|"]
+        lines += [f"| {b} | {d} | {n} |" for (b, d), n in sorted(fp["counts"].items())]
+        lines += ["", "Id các câu dev: " + ", ".join(fp["ids"]), ""]
+        out = Path(qpath).parent / "DEV_FROZEN.md"
+        out.write_text(chr(10).join(lines), encoding="utf-8")
+        print(f"Đã ghi {out}: {fp['n']} câu, sha256 {fp['sha256']}")
         return
     if a.check:
         import json as _json

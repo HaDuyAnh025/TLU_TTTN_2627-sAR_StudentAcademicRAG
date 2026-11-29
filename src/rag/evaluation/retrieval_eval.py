@@ -26,7 +26,7 @@ from rag.evaluation import testset as T
 CHUNK_FILES = {"c1": "c1_chunks.jsonl", "c2": "c2_chunks.jsonl", "c3": "c3_chunks.jsonl", "c2_novlm": "c2_novlm_chunks.jsonl"}
 MODES = ("dense", "bm25", "hybrid", "hybrid_rerank", "hybrid_rerank_fused")
 RERANK_MODES = ("hybrid_rerank", "hybrid_rerank_fused")
-KS = (1, 3, 5)
+KS = (1, 3, 5, 10)
 
 
 # ------------------------------------------------------------------ cổng kiểm tra index
@@ -227,10 +227,61 @@ def threshold_curve(pos: list[float], neg: list[float]) -> list[dict]:
     return rows
 
 
+def auc(pos: list[float], neg: list[float]) -> float | None:
+    """AUC: xác suất điểm của một câu CÓ đáp án cao hơn điểm của một câu ngoài phạm vi (hòa tính 0,5)."""
+    if not pos or not neg:
+        return None
+    return round(sum(1.0 if p > n else 0.5 if p == n else 0.0 for p in pos for n in neg) / (len(pos) * len(neg)), 4)
+
+
 def pick_threshold(curve: list[dict], max_wrong: float = 0.05) -> dict | None:
     """Trên dev: ngưỡng có refuse_correct lớn nhất với refuse_wrong <= max_wrong (hòa: ngưỡng thấp hơn)."""
     ok = [r for r in curve if r["refuse_wrong"] is not None and r["refuse_correct"] is not None and r["refuse_wrong"] <= max_wrong]
     return max(ok, key=lambda r: (r["refuse_correct"], -r["threshold"])) if ok else None
+
+
+REFUSAL_SIGNALS = (("top_dense", "dense", "max_dense_cosine"), ("top_bm25", "bm25", "max_bm25"), ("max_rerank_logit", "hybrid_rerank", "max_rerank_logit"))
+
+
+def refusal_table(table: list[dict]) -> list[dict]:
+    """Chỉ giữ 3 tín hiệu cần báo (dense cosine, bm25, logit rerank), mỗi tín hiệu ở chế độ tạo ra nó; thêm tên hiển thị."""
+    names = {s: n for s, _, n in REFUSAL_SIGNALS}
+    out = []
+    for t in table:
+        if t["signal"] in names and (t["signal"], t["cfg"].split(" / ")[1]) in {(s, m) for s, m, _ in REFUSAL_SIGNALS}:
+            out.append({**t, "signal": names[t["signal"]]})
+    return out
+
+
+def plot_refusal(curves: dict[str, list[dict]], table: list[dict], path: Path, labels=("c1", "c2", "c3")) -> None:
+    """3 ô (dense cosine, bm25, logit rerank): x = refuse_wrong (câu answer bị chặn nhầm), y = refuse_correct (câu refuse bị chặn đúng).
+    Vạch đứng 5% = quy tắc giữ >= 95% câu answer; chấm tròn = ngưỡng được chọn."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    fig, axes = plt.subplots(1, 3, figsize=(15, 4.6), sharey=True)
+    for ax, (sig, mode, name) in zip(axes, REFUSAL_SIGNALS):
+        for lab, col in zip(labels, ("#1f77b4", "#d62728", "#2ca02c")):
+            cv = curves.get(f"{lab}__{mode}__{sig}")
+            if not cv:
+                continue
+            pts = sorted((r["refuse_wrong"], r["refuse_correct"]) for r in cv if r["refuse_wrong"] is not None and r["refuse_correct"] is not None)
+            ax.step([p[0] for p in pts], [p[1] for p in pts], where="post", color=col, label=lab)
+            pick = next((t["pick"] for t in table if t["cfg"] == f"{lab} / {mode}" and t["signal"] == sig), None)
+            if pick:
+                ax.plot(pick["refuse_wrong"], pick["refuse_correct"], "o", color=col, ms=7)
+        ax.axvline(0.05, color="gray", ls="--", lw=1)
+        ax.set_title(f"{name} ({mode})")
+        ax.set_xlabel("refuse_wrong: câu answer bị chặn nhầm")
+        ax.set_xlim(0, 1)
+        ax.set_ylim(0, 1.02)
+        ax.grid(alpha=0.3)
+        ax.legend(loc="lower right")
+    axes[0].set_ylabel("refuse_correct: câu refuse bị chặn đúng")
+    fig.suptitle("Đường cong từ chối trên DEV (chấm tròn = ngưỡng giữ ≥ 95% câu answer; vạch = 5%)")
+    fig.tight_layout()
+    fig.savefig(path, dpi=130)
+    plt.close(fig)
 
 
 # ------------------------------------------------------------------ tổng hợp
@@ -245,7 +296,8 @@ def _pct(v: list[float], p: float) -> float | None:
     return round(s[min(len(s) - 1, int(p * len(s)))], 4)
 
 
-METRICS = ("recall@1", "recall@3", "recall@5", "mrr", "recall@budget")
+RETRIEVE_STEPS = ("dense", "sparse", "fusion")
+METRICS = ("recall@1", "recall@3", "recall@5", "recall@10", "mrr", "recall@budget")
 
 
 def aggregate(per_q: list[dict]) -> list[dict]:
@@ -266,6 +318,12 @@ def aggregate(per_q: list[dict]) -> list[dict]:
             row[m] = _mean([r["metrics"][m] for r in rs])
         tot = [sum(r["timings"].values()) for r in rs]
         row["latency_mean_s"], row["latency_p50_s"], row["latency_p95_s"] = _mean(tot), _pct(tot, 0.5), _pct(tot, 0.95)
+        ret = [sum(v for k, v in r["timings"].items() if k in RETRIEVE_STEPS) for r in rs]   # dense + sparse + fusion (không gồm embed, rerank, context)
+        row["retrieve_p50_s"], row["retrieve_p95_s"] = _pct(ret, 0.5), _pct(ret, 0.95)
+        rer = [r["timings"]["rerank"] for r in rs if "rerank" in r["timings"]]
+        row["rerank_p50_s"], row["rerank_p95_s"] = _pct(rer, 0.5), _pct(rer, 0.95)
+        vc = [r["ver_ctx"] for r in rs if r.get("ver_ctx") is not None]
+        row["ver_ctx_n"], row["ver_ctx"] = len(vc), _mean(vc)
         out.append(row)
     return out
 
@@ -325,6 +383,15 @@ def summary_md(run: dict, summ: list[dict], lat: list[dict], extra: dict) -> str
     tags = [r for r in summ if r["kind"] == "tag"]
     if tags:
         L += ["## Nhóm đặc biệt (ablation VLM, phụ thuộc khóa)", ""] + md_table(tags, ["label", "mode", "group", "n", "recall@1", "recall@5", "mrr", "recall@budget"]) + [""]
+    L += ["## Độ trễ retrieve và rerank riêng (giây)", "",
+          "retrieve = dense + sparse + fusion (không gồm embed câu hỏi, rerank, ghép context); rerank = chấm lại n_rerank ứng viên. Chỉ câu có đáp án, theo từng (cấu hình, chế độ).", ""]
+    L += md_table(allr, ["label", "mode", "n", "retrieve_p50_s", "retrieve_p95_s", "rerank_p50_s", "rerank_p95_s", "latency_p50_s", "latency_p95_s"],
+                  ["cấu hình", "chế độ", "n", "retrieve p50", "retrieve p95", "rerank p50", "rerank p95", "tổng p50", "tổng p95"]) + [""]
+    vc = [r for r in allr if r.get("ver_ctx_n")]
+    if vc:
+        L += ["## Câu có user_ctx.khoa: tỉ lệ chunk trong context có khóa khớp", "",
+              "Mỗi mục context được tính khớp nếu khoa_tu ≤ khóa ≤ khoa_den của tài liệu (None = không giới hạn); lấy trung bình theo câu.", ""]
+        L += md_table(vc, ["label", "mode", "ver_ctx_n", "ver_ctx"], ["cấu hình", "chế độ", "số câu", "tỉ lệ chunk khớp khóa"]) + [""]
     L += ["## Độ trễ trung bình từng bước (giây)", ""]
     cols = sorted({k for r in lat for k in r if k.endswith("_mean")})
     L += md_table(lat, ["label", "mode"] + cols) + [""]
@@ -337,10 +404,19 @@ def summary_md(run: dict, summ: list[dict], lat: list[dict], extra: dict) -> str
         L += ["## Ngưỡng từ chối (chọn trên DEV)", "",
               "Quy tắc: từ chối khi điểm cao nhất < ngưỡng. `refuse_correct` = tỉ lệ câu ngoài phạm vi bị từ chối đúng; `refuse_wrong` = tỉ lệ câu có đáp án bị từ chối nhầm. "
               "Đường cong đầy đủ: thư mục `threshold_curves/`.", "",
-              "| cấu hình / chế độ | tín hiệu | n có đáp án | n ngoài phạm vi | ngưỡng gợi ý (refuse_wrong ≤ 5%) | refuse_correct | refuse_wrong |", "|---|---|---|---|---|---|---|"]
+              "| cấu hình / chế độ | tín hiệu | n có đáp án | n ngoài phạm vi | AUC | ngưỡng (giữ ≥ 95% câu answer) | refuse_correct | refuse_wrong |", "|---|---|---|---|---|---|---|---|"]
         for t in extra["thresholds"]:
             p = t["pick"]
-            L.append(f"| {t['cfg']} | {t['signal']} | {t['n_pos']} | {t['n_neg']} | " + (f"{p['threshold']:.4f} | {p['refuse_correct']:.3f} | {p['refuse_wrong']:.3f}" if p else "- | - | -") + " |")
+            L.append(f"| {t['cfg']} | {t['signal']} | {t['n_pos']} | {t['n_neg']} | {fmt(t.get('auc'))} | " + (f"{p['threshold']:.4f} | {p['refuse_correct']:.3f} | {p['refuse_wrong']:.3f}" if p else "- | - | -") + " |")
+        L.append("")
+    if extra.get("errors") is not None:
+        er = extra["errors"]
+        L += [f"## Phân tích lỗi: câu answer trượt Recall@10 ở {er['cfg']} ({len(er['rows'])}/{er['n']} câu)", "",
+              "Trượt = Recall@10 < 1 (với câu nhiều span: chưa đủ mọi span trong top-10). Top-3 doc = tài liệu của 3 chunk xếp đầu.", ""]
+        for r in er["rows"]:
+            L += [f"- **{r['id']}** ({r['doc_type']}, recall@10={r['recall@10']:.2f}): {r['question']}",
+                  f"  - doc vàng: {', '.join(r['gold'])}",
+                  f"  - top-3 doc: {', '.join(r['top3']) or '(rỗng)'}"]
         L.append("")
     if extra.get("overlap"):
         o = extra["overlap"]
@@ -358,21 +434,32 @@ def signals_of(res) -> dict:
     return {"max_rerank_logit": res.max_rerank_logit, "top_dense": top("dense"), "top_bm25": top("bm25"), "top_rrf": top("rrf")}
 
 
+def khoa_ok(meta: dict, doc_id: str, khoa: int) -> bool:
+    """Tài liệu áp dụng cho khóa `khoa`: khoa_tu <= khoa <= khoa_den (None = không giới hạn phía đó)."""
+    m = meta.get(doc_id) or {}
+    lo, hi = m.get("khoa_tu"), m.get("khoa_den")
+    return (lo is None or khoa >= lo) and (hi is None or khoa <= hi)
+
+
 def run_cell(rt, label: str, config: str, mode: str, q: dict, ix: ChunkIndex, thr: float = 0.5, cov_mode: str = "char",
-             version_docs: set[str] | None = None) -> dict:
+             version_docs: set[str] | None = None, doc_meta: dict | None = None) -> dict:
     """Chạy retrieve cho một câu và chấm. Câu ngoài phạm vi (expected_behavior=refuse): chỉ ghi tín hiệu + độ trễ."""
     res = rt.retrieve(q["question"], config, mode, q.get("user_ctx") or None)
     ranked = res.candidates.get("ranked") or []
     ranked_ids = [r["chunk_id"] for r in ranked]
     rec = {"id": q["id"], "label": label, "config": config, "mode": mode, "doc_type": q["doc_type"], "type": q["type"], "split": q.get("split"),
            "tags": [t for t in ("ctdt_vlm", "phu_thuoc_khoa") if t in q.get("flags", [])], "timings": dict(res.timings), "signals": signals_of(res),
-           "top5": ranked_ids[:5], "n_ranked": len(ranked_ids)}
+           "top5": ranked_ids[:5], "n_ranked": len(ranked_ids), "top_docs": [r["doc_id"] for r in ranked[:10]]}
     if q["expected_behavior"] != "answer":
         return {**rec, "scored": False, "oos": q["expected_behavior"] == "refuse"}
     ctx_items = (res.context or {}).get("items") or []
     m = score_question(q, ranked_ids, ctx_items, ix, thr, cov_mode)
     rec.update({"scored": True, "oos": False, "metrics": {k: m[k] for k in METRICS}, "first_hit_rank": m["first_hit_rank"],
                 "ctx_ids": [it["id"] for it in ctx_items]})
+    khoa = (q.get("user_ctx") or {}).get("khoa")
+    if doc_meta is not None and khoa and ctx_items:
+        docs = [iv[0] for it in ctx_items if (iv := item_interval(it, ix))]
+        rec["ver_ctx"] = round(sum(khoa_ok(doc_meta, d, int(khoa)) for d in docs) / len(docs), 4) if docs else None
     if version_docs and "phu_thuoc_khoa" in q.get("flags", []):
         rec["wrong_version_top1"] = wrong_version_top1(q, [r["doc_id"] for r in ranked], version_docs)
         rec["version_hit@5"] = m["recall@5"] > 0
@@ -406,7 +493,7 @@ def threshold_report(per_q: list[dict], max_wrong: float = 0.05) -> tuple[list[d
         cv = threshold_curve(b["pos"], b["neg"])
         name = f"{label}__{mode}__{sig}"
         curves[name] = cv
-        table.append({"cfg": f"{label} / {mode}", "signal": sig, "n_pos": len(b["pos"]), "n_neg": len(b["neg"]), "pick": pick_threshold(cv, max_wrong)})
+        table.append({"cfg": f"{label} / {mode}", "signal": sig, "n_pos": len(b["pos"]), "n_neg": len(b["neg"]), "auc": auc(b["pos"], b["neg"]), "pick": pick_threshold(cv, max_wrong)})
     return table, curves
 
 

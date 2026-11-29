@@ -5,7 +5,7 @@
 
 Điều kiện chạy: Qdrant đã index lại theo FROZEN.md hiện tại - so sha256 từng file chunk trong FROZEN.md với sha ghi trong
 data/processed/embedding_usage.jsonl của lần index gần nhất; lệch thì DỪNG và báo.
-Ra: data/eval/results/<run_id>/{per_question.jsonl, summary.csv, summary.md, config.json, threshold_curves/}.
+Ra: data/eval/runs/<run_id>/ (refusal_curve.png, {per_question.jsonl, summary.csv, summary.md, config.json, threshold_curves/}.
 """
 from __future__ import annotations
 
@@ -30,11 +30,12 @@ def main() -> None:
     ap.add_argument("--run-id")
     ap.add_argument("--questions", help="questions.jsonl (mặc định data/eval/questions.jsonl)")
     ap.add_argument("--configs", default="c1,c2,c3")
-    ap.add_argument("--modes", default=",".join(E.MODES))
+    ap.add_argument("--modes", default=",".join(m for m in E.MODES if m != "hybrid_rerank_fused"))
     ap.add_argument("--cover-thr", type=float, default=0.5)
     ap.add_argument("--no-ref", action="store_true", help="bỏ dòng reranker gốc (torch, 20, 512)")
     ap.add_argument("--ref-configs", default="c2", help="cấu hình chạy dòng reranker gốc (mặc định chỉ c2; torch trên CPU chậm)")
-    ap.add_argument("--no-ablation", action="store_true", help="bỏ c2_novlm / c2(text) cho nhóm ctdt-VLM")
+    ap.add_argument("--no-ablation", action="store_true", help="bỏ c2_novlm / c2(text) cho câu doc_type=ctdt")
+    ap.add_argument("--out-root", default="data/eval/runs", help="thư mục gốc kết quả (mỗi lần chạy một thư mục con theo thời gian)")
     ap.add_argument("--limit", type=int, help="chỉ N câu có đáp án đầu tiên (chạy thử)")
     ap.add_argument("--skip-gate", action="store_true", help="bỏ cổng kiểm index (CHỈ để thử trên máy dev; kết quả không dùng báo cáo)")
     a = ap.parse_args()
@@ -68,10 +69,10 @@ def main() -> None:
     from rag.evaluation.testset_gen import load_doc_meta, quy_che_versions, vlm_doc_ids
     version_docs = set(quy_che_versions(load_doc_meta()).values())
     vlm = vlm_doc_ids()
-    vlm_qs = [q for q in qs if "ctdt_vlm" in q.get("flags", []) or any(e["doc_id"] in vlm for e in q["expected"])]
-    for q in vlm_qs:
-        if "ctdt_vlm" not in q.get("flags", []):
+    for q in qs:
+        if "ctdt_vlm" not in q.get("flags", []) and any(e["doc_id"] in vlm for e in q["expected"]):
             q.setdefault("flags", []).append("ctdt_vlm")  # chỉ trong bộ nhớ: để gom nhóm trong summary
+    vlm_qs = [q for q in qs if q["doc_type"] == "ctdt"]   # ablation c2_novlm vs c2: mọi câu ctdt
 
     # ---- retriever: chung client + embedder; hai biến thể reranker
     from rag.embedding.qdrant_store import connect
@@ -79,13 +80,17 @@ def main() -> None:
     from rag.retrieval.reranker import make_reranker
     from rag.retrieval.retriever import Retriever
     client = connect(ecfg["qdrant"]["url"])
-    emb = E.CachedEmbedder(QueryEmbedder(ecfg))
+    emb = QueryEmbedder(ecfg)   # không bọc cache bộ nhớ: thời gian embed đo thật (cache SQLite theo câu hỏi vẫn có)
 
     def variant(backend: str, n_rerank: int, max_len: int):
         rc = copy.deepcopy(rcfg0)
         rc["n_rerank"] = n_rerank
         rc["reranker"] = {**rc["reranker"], "backend": backend, "max_length": max_len}
-        rr = E.CachingReranker(make_reranker(rc)) if any(m in E.RERANK_MODES for m in modes) else None
+        rr = None
+        if any(m in E.RERANK_MODES for m in modes):
+            rr = make_reranker(rc)
+            if "hybrid_rerank_fused" in modes:      # chỉ cache khi chạy cả 2 chế độ rerank (chia sẻ kết quả); nếu không thì đo độ trễ thật
+                rr = E.CachingReranker(rr)
         return Retriever(ecfg, rc, client=client, embedder=emb, reranker=rr), rc
 
     rt_fast, rc_fast = variant("onnx", 10, 256)
@@ -100,8 +105,11 @@ def main() -> None:
         ix_text["c2_novlm"] = E.ChunkIndex.load(ecfg["chunks"]["c2_novlm"], None, with_content=True)
         ix_text["c2"] = E.ChunkIndex.load(ecfg["chunks"]["c2"], None, with_content=True)
 
-    run_id = a.run_id or f"{a.split}-{time.strftime('%Y%m%d-%H%M%S')}"
-    out = ROOT / "data" / "eval" / "results" / run_id
+    from rag.evaluation.testset_gen import load_doc_meta as _ldm
+    doc_meta = _ldm()
+    ts = time.strftime("%Y%m%d-%H%M%S")
+    run_id = a.run_id or (ts if a.split == "dev" else f"{a.split}-{ts}")
+    out = ROOT / a.out_root / run_id
     out.mkdir(parents=True, exist_ok=True)
     pq_path = out / "per_question.jsonl"
     done = {(r["id"], r["label"], r["mode"]) for r in T.load_questions(pq_path)} if pq_path.exists() else set()
@@ -124,7 +132,7 @@ def main() -> None:
                     n += 1
                     if (q["id"], label, mode) in done:
                         continue
-                    rec = E.run_cell(rt, label, config, mode, q, index, a.cover_thr, cov, version_docs)
+                    rec = E.run_cell(rt, label, config, mode, q, index, a.cover_thr, cov, version_docs, doc_meta)
                     f.write(json.dumps(rec, ensure_ascii=False) + "\n")
                     f.flush()
                     if n % 25 == 0:
@@ -138,7 +146,18 @@ def main() -> None:
     for name, cv in curves.items():
         E.write_csv(out / "threshold_curves" / f"{name}.csv", cv)
     ov = sorted(q["lexical_overlap"] for q in qs if q.get("lexical_overlap") is not None)
-    extra = {"version": E.version_stats(per_q), "thresholds": table,
+    table = E.refusal_table(table)
+    E.plot_refusal(curves, table, out / "refusal_curve.png")
+    # phân tích lỗi: câu answer trượt Recall@10 ở c2 / hybrid
+    qd = {q["id"]: q for q in qs}
+    cell = [r for r in per_q if r["label"] == "c2" and r["mode"] == "hybrid" and r.get("scored")]
+    errs = []
+    for r in sorted(cell, key=lambda r: r["id"]):
+        if r["metrics"]["recall@10"] < 1.0:
+            q = qd[r["id"]]
+            errs.append({"id": r["id"], "doc_type": r["doc_type"], "question": q["question"], "recall@10": r["metrics"]["recall@10"],
+                         "gold": sorted({e["doc_id"] for e in q["expected"]}), "top3": r["top_docs"][:3]})
+    extra = {"version": E.version_stats(per_q), "thresholds": table, "errors": {"cfg": "c2 / hybrid", "n": len(cell), "rows": errs},
              "overlap": {"n": len(ov), "mean": round(sum(ov) / len(ov), 3), "median": ov[len(ov) // 2], "p90": ov[min(len(ov) - 1, int(0.9 * len(ov)))]} if ov else None}
     frozen_txt = frozen.read_text(encoding="utf-8")
     run = {"run_id": run_id, "split": a.split, "n_questions": len(qs), "n_oos": len(oos), "cover_thr": a.cover_thr, "frozen_sha": T.sha256_text(frozen_txt),

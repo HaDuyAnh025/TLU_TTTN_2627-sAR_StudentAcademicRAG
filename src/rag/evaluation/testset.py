@@ -491,3 +491,17 @@ def merge_reviews(base: list[dict], others: list[list[dict]]) -> tuple[list[dict
                 by_id[q["id"]] = q
                 st["updated"] += 1
     return [by_id[i] for i in order], st
+
+
+def split_fingerprint(rows: list[dict], split: str) -> dict:
+    """sha256 của tập câu một split (theo id + nội dung chấm) và đếm theo expected_behavior x doc_type. Chỉ câu accepted/edited."""
+    qs = sorted((r for r in rows if r["review"]["status"] in SCORED and r.get("split") == split), key=lambda r: r["id"])
+    canon = [{"id": r["id"], "question": r["question"], "user_ctx": r.get("user_ctx"), "expected_behavior": r["expected_behavior"], "type": r["type"],
+              "doc_type": r["doc_type"], "answer_ref": r.get("answer_ref", ""), "expected_match": r.get("expected_match"),
+              "expected": [[e["doc_id"], e["char_start"], e["char_end"]] for e in r.get("expected") or []]} for r in qs]
+    sha = hashlib.sha256(json.dumps(canon, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+    counts: dict[tuple, int] = {}
+    for r in qs:
+        k = (r["expected_behavior"], r["doc_type"])
+        counts[k] = counts.get(k, 0) + 1
+    return {"n": len(qs), "sha256": sha, "counts": counts, "ids": [r["id"] for r in qs]}
