@@ -7,7 +7,8 @@ QUY ƯỚC `null` (quan trọng cho bước retrieval):
     Khóa MỘT ĐẦU null: khoa_tu=null, khoa_den=37 nghĩa là "khóa <= 37"; khoa_tu=39, khoa_den=null nghĩa là "khóa >= 39".
     Điều kiện lọc theo khóa K (xem `khoa_matches`):
         (khoa_tu is null OR khoa_tu <= K) AND (khoa_den is null OR khoa_den >= K)
-    `bac_dao_tao` (dai_hoc | lien_thong | vua_lam_vua_hoc | sau_dai_hoc | ngan_han) là bắt buộc, dùng làm payload filter.
+    `bac_dao_tao`: DANH SÁCH các bậc (dai_hoc | lien_thong | vua_lam_vua_hoc | sau_dai_hoc | ngan_han), tối thiểu 1 phần tử, dùng làm payload filter
+    (Qdrant: trường mảng keyword, MatchValue khớp nếu có phần tử bằng). yaml một chuỗi được chuẩn hóa thành list 1 phần tử.
     GỢI Ý CHO RETRIEVAL: mặc định chỉ lọc `status == "hieu_luc"` VÀ `in_scope == True` (cả hai là payload của mọi chunk);
     chỉ bỏ điều kiện status khi người dùng hỏi rõ về văn bản cũ/đã hết hiệu lực.
     `trung_voi` chỉ có ở DocMeta (tài liệu trùng bị bỏ qua khi chunk), không có trong chunk.
@@ -22,7 +23,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 DocType = Literal["quy_che", "ctdt", "quy_trinh", "ke_hoach", "hoc_phi", "hoc_bong", "mon_thay_the", "lien_he",
                   "lich_thi", "tkb", "thong_bao", "khac"]
@@ -32,6 +33,15 @@ ConfigName = Literal["c1", "c2", "c3"]
 ParserMode = Literal["default", "brochure_by_page"]
 BacDaoTao = Literal["dai_hoc", "lien_thong", "vua_lam_vua_hoc", "sau_dai_hoc", "ngan_han"]
 DoChac = Literal["chac", "chua_chac", "da_duyet"]
+
+
+def _as_bac_list(v):
+    """doc_meta.yaml cũ ghi một chuỗi: chuẩn hóa thành list 1 phần tử; bỏ trùng, giữ thứ tự."""
+    if isinstance(v, str):
+        v = [v]
+    if isinstance(v, (list, tuple)):
+        v = list(dict.fromkeys(v))
+    return v
 
 
 def khoa_matches(khoa_tu: int | None, khoa_den: int | None, k: int) -> bool:
@@ -58,12 +68,14 @@ class DocMeta(BaseModel):
     khoa_den: int | None = None
     nganh: list[str] | None = None
     in_scope: bool = True
-    bac_dao_tao: BacDaoTao
+    bac_dao_tao: list[BacDaoTao] = Field(min_length=1)  # tài liệu áp dụng cho các bậc này; yaml cũ ghi một chuỗi vẫn được nhận
     do_chac: DoChac | None = None
     can_kiem_tra: str | None = None  # chỉ để tham khảo, KHÔNG đưa vào chunk
     ghi_chu_duyet: str | None = None  # chỉ để tham khảo, KHÔNG đưa vào chunk
     parser_mode: ParserMode = "default"  # brochure_by_page: tờ rơi, mỗi trang là một mục (không có trong chunk)
     trung_voi: str | None = None  # doc_id của bản được giữ khi tài liệu này là bản trùng -> KHÔNG chunk
+
+    _bac = field_validator("bac_dao_tao", mode="before")(lambda cls, v: _as_bac_list(v))
 
 
 class ChunkMeta(BaseModel):
@@ -83,7 +95,7 @@ class ChunkMeta(BaseModel):
     khoa_den: int | None = None
     nganh: list[str] | None = None
     in_scope: bool = True
-    bac_dao_tao: BacDaoTao
+    bac_dao_tao: list[BacDaoTao] = Field(min_length=1)
     chapter: str | None = None
     article: int | None = None
     clause: int | None = None
@@ -114,6 +126,8 @@ class ChunkMeta(BaseModel):
     trang_bi_loai: list[int] = Field(default_factory=list)  # trang (từ 1) của tài liệu đã bị loại vì là trang rác
     excluded_reason: str | None = None  # chỉ có trong excluded_chunks.jsonl: out_of_scope | garbage
     nganh_ma_goc: str | None = None  # mã ngành gốc khi là chương trình riêng của một ngành (7340101A -> 7340101), còn lại null
+
+    _bac = field_validator("bac_dao_tao", mode="before")(lambda cls, v: _as_bac_list(v))
 
 
 class Chunk(BaseModel):

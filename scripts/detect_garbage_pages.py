@@ -38,7 +38,7 @@ def main() -> None:
                          "so_token": q.n_tokens, "ti_le_token_1_ky_tu": r(q.single_ratio), "ti_le_chu": r(q.letter_ratio), "ti_le_tu_dien": r(q.dict_ratio),
                          "ti_le_chu_so": r(q.digit_ratio), "c1_token_1_ky_tu": q.c1, "c2_it_chu": q.c2, "c3_it_tu_dien": q.c3,
                          "c4_ngan_khong_tu_dai": q.c4, "so_dieu_kien": q.n_cond, "rac_truoc_chot_an_toan": q.raw_garbage, "chot_an_toan_giu_lai": q.giu_lai or "", "rac": q.is_garbage, "doc_type": m.doc_type, "in_scope": m.in_scope,
-                         "bac_dao_tao": m.bac_dao_tao, "120_ky_tu_dau": " ".join(t.split())[:120]})
+                         "bac_dao_tao": "+".join(m.bac_dao_tao), "120_ky_tu_dau": " ".join(t.split())[:120]})
     out = P["out_dir"]
     for name, sel in (("page_quality_all.csv", rows), ("garbage_pages.csv", [r for r in rows if r["rac"]])):
         with (out / name).open("w", encoding="utf-8-sig", newline="") as fh:

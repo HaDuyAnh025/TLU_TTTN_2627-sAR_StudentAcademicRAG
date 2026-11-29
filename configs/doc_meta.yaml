@@ -708,7 +708,7 @@ docs:
     khoa_den: 37
     nganh: null
     goi_y_khoa: []
-    bac_dao_tao: dai_hoc
+    bac_dao_tao: [dai_hoc, vua_lam_vua_hoc]
     trung_voi: null
     ghi_chu_duyet: 'QĐ 24081901 (2024). Bản 2025 chỉ áp dụng từ khóa tuyển sinh 2025-2026 (K38) -> bản này áp dụng cho khóa <= 37 (giả định: QĐ 25081504 ngày 15/8/2025 không có trong kho)'
   drive-13mtQLQCvI6EARnhmaa9jAnJTucVkawny:
@@ -1820,7 +1820,7 @@ docs:
     khoa_den: null
     nganh: null
     goi_y_khoa: []
-    bac_dao_tao: dai_hoc
+    bac_dao_tao: [lien_thong]
     trung_voi: null
   drive-1AOVwaHhQ9PAoA5bdAQQTM1v-vkX0cxZr:
     file: drive-1AOVwaHhQ9PAoA5bdAQQTM1v-vkX0cxZr.pdf
@@ -3756,7 +3756,7 @@ docs:
     khoa_den: null
     nganh: null
     goi_y_khoa: []
-    bac_dao_tao: dai_hoc
+    bac_dao_tao: [sau_dai_hoc]
     trung_voi: null
   drive-1Gs0J5BKstfgvKxC-VzcE2qndccXjRvtR:
     file: drive-1Gs0J5BKstfgvKxC-VzcE2qndccXjRvtR.pdf
@@ -3849,7 +3849,7 @@ docs:
     khoa_den: 38
     nganh: null
     goi_y_khoa: []
-    bac_dao_tao: dai_hoc
+    bac_dao_tao: [dai_hoc, vua_lam_vua_hoc]
     ghi_chu_duyet: 'sửa tiêu đề (bản trích quá chung/bị cắt; đối chiếu source_url); QĐ 25091102 (2025): Điều 2 ''áp dụng đối với các khóa tuyển sinh từ năm học 2025 - 2026'' (K38); bản 2026 áp dụng từ K39
       -> bản này cho K38'
     trung_voi: null

@@ -75,7 +75,7 @@ def main() -> int:
         errors.append(f"load_doc_metas lỗi: {ex}")
     print(f"{path.name}: {len(docs)} mục, {len(metas)} hợp lệ, clean/ có {len(clean)} tài liệu")
     print("doc_type:", dict(Counter(m.doc_type for m in metas.values())))
-    print("bac_dao_tao:", dict(Counter(m.bac_dao_tao for m in metas.values())))
+    print("bac_dao_tao:", dict(Counter("+".join(m.bac_dao_tao) for m in metas.values())))  # list: giá trị trong enum đã được pydantic kiểm (BacDaoTao)
     print("in_scope:", dict(Counter(m.in_scope for m in metas.values())), "| do_chac:", dict(Counter(m.do_chac for m in metas.values())))
     kt = sum(1 for m in metas.values() if m.khoa_tu is not None or m.khoa_den is not None)
     one = sum(1 for m in metas.values() if (m.khoa_tu is None) != (m.khoa_den is None))

@@ -86,7 +86,7 @@ class Catalog:
         n = norm_name(name)
         best: tuple[float, dict | None, str] = (0.0, None, "")
         for e in self.entries:
-            if bac and e.get("bac_dao_tao") and e["bac_dao_tao"] != bac:
+            if bac and e.get("bac_dao_tao") and e["bac_dao_tao"] not in ([bac] if isinstance(bac, str) else bac):
                 continue  # cùng tên ở bậc khác (7340101 và 8340101) không lẫn nhau
             for cand, kind in [(e["ten"], "ten")] + [(a, "alias") for a in e.get("aliases") or []]:
                 c = norm_name(cand)
