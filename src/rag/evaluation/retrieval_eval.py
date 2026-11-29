@@ -284,6 +284,27 @@ def plot_refusal(curves: dict[str, list[dict]], table: list[dict], path: Path, l
     plt.close(fig)
 
 
+def combined_gate(per_q: list[dict], label: str, mode: str, th_dense: float, th_bm25: float) -> list[dict]:
+    """Cổng từ chối trên các bản ghi (label, mode) của DEV (chỉ TÍNH, không tối ưu): từ chối khi tín hiệu < ngưỡng.
+    Trả 3 dòng: dense riêng, bm25 riêng, kết hợp (HOẶC). refuse_correct = tỉ lệ câu refuse bị chặn; refuse_wrong = tỉ lệ câu answer bị chặn nhầm."""
+    recs = [r for r in per_q if r["label"] == label and r["mode"] == mode and (r.get("scored") or r.get("oos"))]
+    def blocked(r, which):
+        sg = r.get("signals") or {}
+        d, b = sg.get("top_dense"), sg.get("top_bm25")
+        bd = d is not None and d < th_dense
+        bb = b is not None and b < th_bm25
+        return {"dense": bd, "bm25": bb, "or": bd or bb}[which]
+    pos, neg = [r for r in recs if r.get("scored")], [r for r in recs if r.get("oos")]
+    rows = []
+    for which, name, th in (("dense", "max_dense_cosine < ngưỡng", f"{th_dense:.4f}"), ("bm25", "max_bm25 < ngưỡng", f"{th_bm25:.4f}"),
+                            ("or", "HOẶC (dense < ngưỡng hoặc bm25 < ngưỡng)", f"{th_dense:.4f} / {th_bm25:.4f}")):
+        rows.append({"gate": name, "threshold": th, "n_pos": len(pos), "n_neg": len(neg),
+                     "refuse_correct": round(sum(blocked(r, which) for r in neg) / len(neg), 4) if neg else None,
+                     "refuse_wrong": round(sum(blocked(r, which) for r in pos) / len(pos), 4) if pos else None,
+                     "n_correct": sum(blocked(r, which) for r in neg), "n_wrong": sum(blocked(r, which) for r in pos)})
+    return rows
+
+
 # ------------------------------------------------------------------ tổng hợp
 def _mean(v: list[float]) -> float | None:
     return round(sum(v) / len(v), 4) if v else None
@@ -409,6 +430,20 @@ def summary_md(run: dict, summ: list[dict], lat: list[dict], extra: dict) -> str
             p = t["pick"]
             L.append(f"| {t['cfg']} | {t['signal']} | {t['n_pos']} | {t['n_neg']} | {fmt(t.get('auc'))} | " + (f"{p['threshold']:.4f} | {p['refuse_correct']:.3f} | {p['refuse_wrong']:.3f}" if p else "- | - | -") + " |")
         L.append("")
+    if extra.get("gate"):
+        g = extra["gate"]
+        L += [f"## Cổng từ chối kết hợp trên DEV ({g['cfg']})", "",
+              f"Chỉ tính, không tối ưu thêm. Ngưỡng lấy từ bảng ngưỡng ở trên (c2 / dense và c2 / bm25 của CHÍNH run này): dense {g['th_dense']:.4f}, bm25 {g['th_bm25']:.4f}. {g['note']}", "",
+              "| cổng | ngưỡng | refuse_correct | refuse_wrong |", "|---|---|---|---|"]
+        L += [f"| {r['gate']} | {r['threshold']} | {fmt(r['refuse_correct'])} ({r['n_correct']}/{r['n_neg']}) | {fmt(r['refuse_wrong'])} ({r['n_wrong']}/{r['n_pos']}) |" for r in g["rows"]]
+        L.append("")
+    if extra.get("decision"):
+        d = extra["decision"]
+        L += ["## Quyết định trên dev", "",
+              f"- **Mặc định: c2 + hybrid, không rerank.** Rerank (ONNX int8, n_rerank 10) không làm Recall@budget tăng ({d['budget_hybrid']} → {d['budget_rerank']}) mà thêm khoảng {d['extra_s']} giây mỗi câu (p50 {d['p50_hybrid']} s → {d['p50_rerank']} s).",
+              "- **C3 giữ làm ablation**, không là mặc định.",
+              f"- **Cổng từ chối:** refuse nếu max_dense_cosine < {d['th_dense']:.4f} HOẶC max_bm25 < {d['th_bm25']:.4f} (c2 / hybrid). Kết quả trên dev: refuse_correct {fmt(d['or_correct'])}, refuse_wrong {fmt(d['or_wrong'])}.",
+              "- Các lựa chọn trên chốt từ DEV; tập test chỉ chạy một lần cuối.", ""]
     if extra.get("errors") is not None:
         er = extra["errors"]
         L += [f"## Phân tích lỗi: câu answer trượt Recall@10 ở {er['cfg']} ({len(er['rows'])}/{er['n']} câu)", "",

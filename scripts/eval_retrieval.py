@@ -157,7 +157,23 @@ def main() -> None:
             q = qd[r["id"]]
             errs.append({"id": r["id"], "doc_type": r["doc_type"], "question": q["question"], "recall@10": r["metrics"]["recall@10"],
                          "gold": sorted({e["doc_id"] for e in q["expected"]}), "top3": r["top_docs"][:3]})
-    extra = {"version": E.version_stats(per_q), "thresholds": table, "errors": {"cfg": "c2 / hybrid", "n": len(cell), "rows": errs},
+    # cổng kết hợp: ngưỡng lấy từ bảng của chính run này (c2 / dense, c2 / bm25)
+    pick = lambda mode, sig: next((t["pick"] for t in table if t["cfg"] == f"c2 / {mode}" and t["signal"] == sig and t["pick"]), None)  # noqa: E731
+    pd_, pb_ = pick("dense", "max_dense_cosine"), pick("bm25", "max_bm25")
+    gate = decision = None
+    if pd_ and pb_:
+        prev = (0.4640, 18.04)    # ngưỡng của lần chấm dev đầu (run 20261129-130200)
+        th_d, th_b = pd_["threshold"], pb_["threshold"]
+        same = abs(th_d - prev[0]) < 5e-4 and abs(th_b - prev[1]) < 5e-3
+        note = "Ngưỡng KHÔNG đổi so với lần chấm dev trước (0.4640 / 18.04)." if same else f"Ngưỡng ĐỔI so với lần chấm dev trước (0.4640 / 18.04): dùng ngưỡng mới."
+        grows = E.combined_gate(per_q, "c2", "hybrid", th_d, th_b)
+        gate = {"cfg": "c2 / hybrid", "th_dense": th_d, "th_bm25": th_b, "note": note, "rows": grows}
+        ovr = lambda m: next(r for r in summ if r["label"] == "c2" and r["mode"] == m and r["kind"] == "all")  # noqa: E731
+        h, rr = ovr("hybrid"), ovr("hybrid_rerank")
+        decision = {"budget_hybrid": f"{h['recall@budget']:.3f}", "budget_rerank": f"{rr['recall@budget']:.3f}", "p50_hybrid": h["latency_p50_s"], "p50_rerank": rr["latency_p50_s"],
+                    "extra_s": round(rr["latency_p50_s"] - h["latency_p50_s"], 1), "th_dense": th_d, "th_bm25": th_b,
+                    "or_correct": grows[2]["refuse_correct"], "or_wrong": grows[2]["refuse_wrong"]}
+    extra = {"version": E.version_stats(per_q), "gate": gate, "decision": decision, "thresholds": table, "errors": {"cfg": "c2 / hybrid", "n": len(cell), "rows": errs},
              "overlap": {"n": len(ov), "mean": round(sum(ov) / len(ov), 3), "median": ov[len(ov) // 2], "p90": ov[min(len(ov) - 1, int(0.9 * len(ov)))]} if ov else None}
     frozen_txt = frozen.read_text(encoding="utf-8")
     run = {"run_id": run_id, "split": a.split, "n_questions": len(qs), "n_oos": len(oos), "cover_thr": a.cover_thr, "frozen_sha": T.sha256_text(frozen_txt),
