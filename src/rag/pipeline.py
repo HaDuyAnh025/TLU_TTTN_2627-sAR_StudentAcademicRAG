@@ -50,6 +50,7 @@ class Plan:
     decision: str                                   # generate | refuse_no_results | refuse_low_score | ask_clarify
     multi: bool = False
     top_doc: bool = False
+    decide_versions: bool = False                   # nhiều phiên bản: để LLM quyết định (KHÔNG_TÌM_THẤY / KHÁC_THEO_KHÓA / GIỐNG_NHAU)
     versions: list = field(default_factory=list)
     checks: dict = field(default_factory=dict)
 
@@ -115,7 +116,8 @@ class Pipeline:
             scope = P.scope_label(pl.get("khoa_tu"), pl.get("khoa_den"))
             c = it["citation"]
             items.append({"text": it["text"], "scope": scope, "doc_id": c["doc_id"], "khoa": (pl.get("khoa_tu"), pl.get("khoa_den")),
-                          "page_start": c["page_start"], "page_end": c["page_end"]})
+                          "page_start": c["page_start"], "page_end": c["page_end"], "doc_type": pl.get("doc_type"),
+                          "date": pl.get("issued_date") or pl.get("posted_date")})
             cites[k] = {"doc_id": c["doc_id"], "breadcrumb": c["breadcrumb"], "page_start": c["page_start"], "page_end": c["page_end"],
                         "source_url": c["source_url"], "scope": scope, "excerpt": _excerpt(it["text"])}
         return items, cites
@@ -146,12 +148,17 @@ class Pipeline:
         multi = top_doc = False
         versions: list = []
         if res.parsed_query.khoa is None:  # câu hỏi và user_ctx đều không có khóa
-            versions = G.detect_versions([c["payload"] for c in res.final], top=3)
+            versions = G.detect_versions([c["payload"] for c in res.final], top=int(self.cfg.get("version_top_n", 5)))
             if versions:
                 labels = [P.scope_label(v["khoa_tu"], v["khoa_den"]) for v in versions]
-                checks["versions"] = {"detected": True, "scopes": labels, "behavior": self.cfg.get("multi_version", "ask_clarify")}
-                if self.cfg.get("multi_version", "ask_clarify") == "ask_clarify":
+                vmode = self.cfg.get("multi_version", "llm_decide")
+                if vmode == "llm_decide" and not P.get_prompt(self.cfg["prompt_version"]).get("version_decision"):
+                    vmode = "ask_clarify"  # prompt phiên bản này chưa có khối quyết định
+                checks["versions"] = {"detected": True, "scopes": labels, "behavior": vmode}
+                if vmode == "ask_clarify":
                     return Plan(res, summary, items, cites, "ask_clarify", versions=versions, checks=checks)
+                if vmode == "llm_decide":
+                    return Plan(res, summary, items, cites, "generate", decide_versions=True, versions=versions, checks=checks)
                 multi = True
             else:
                 checks["versions"] = {"detected": False}
@@ -202,12 +209,27 @@ class Pipeline:
         multi = pl.multi
 
         # (d) Sinh câu trả lời có đánh số [1]..[n]
-        messages = P.build_messages(base["prompt_version"], query, items, user_ctx, multi_version=multi, top_doc=pl.top_doc)
-        context_text = "\n".join(f"{i['scope']}\n{i['text']}" for i in items)  # gồm nhãn phạm vi (số khóa) đã đưa vào prompt
+        messages = P.build_messages(base["prompt_version"], query, items, user_ctx, multi_version=multi, top_doc=pl.top_doc,
+                                   decide_versions=pl.decide_versions)
+        pp = P.get_prompt(base["prompt_version"])
+        context_text = "\n".join(f"{P.header(i, pp.get('pages', False), pp.get('meta', False))}\n{i['text']}" for i in items)  # gồm tiêu đề (khóa, ngày, trang) đã đưa vào prompt
         t = time.perf_counter()
         r = self.llm.chat(messages, base["prompt_version"])
         calls.append(r)
         text = r.text
+
+        # nhiều phiên bản theo khóa: LLM trả về nhãn hành vi ở dòng đầu
+        if pl.decide_versions:
+            label, rest = G.parse_behavior_label(text)
+            checks["version_decision"] = {"label": label or "unparsed"}
+            timings["generate"] = round(time.perf_counter() - t, 4)
+            if label == "not_found":
+                return refuse(P.MSG_LOW_SCORE.format(contact=self.contact_for(query)), "not_in_context")
+            if label != "same":  # KHÁC_THEO_KHÓA, hoặc không đọc được nhãn (không đoán): hỏi lại khóa, liệt kê các phiên bản
+                labels = checks["versions"]["scopes"]
+                return refuse(f"{P.MSG_ASK_KHOA} (Có các phiên bản áp dụng cho: {'; '.join(labels)}.)", "need_khoa",
+                              followup={"type": "khoa", "options": labels}, behavior="ask_clarify")
+            text = rest  # GIỐNG_NHAU: phần sau dòng nhãn là câu trả lời; đi tiếp hậu kiểm như bình thường
 
         # model tự nói không tìm thấy (không trích dẫn) -> từ chối, không coi là lỗi hậu kiểm
         body_only = G.split_sources(text)[0]  # mô hình thường vẫn ghi mục "Nguồn" khi nói không tìm thấy: chỉ xét phần nội dung
@@ -238,6 +260,18 @@ class Pipeline:
                               base["prompt_version"])
             calls.append(r)
             text = r.text
+            if pl.decide_versions:  # prompt vẫn có khối quyết định: bỏ dòng nhãn nếu mô hình viết lại nó
+                lbl, rest = G.parse_behavior_label(text)
+                if lbl == "not_found":
+                    checks["version_decision"] = {"label": lbl, "after_regeneration": True}
+                    return refuse(P.MSG_LOW_SCORE.format(contact=self.contact_for(query)), "not_in_context")
+                if lbl == "different":
+                    labels = checks["versions"]["scopes"]
+                    checks["version_decision"] = {"label": lbl, "after_regeneration": True}
+                    return refuse(f"{P.MSG_ASK_KHOA} (Có các phiên bản áp dụng cho: {'; '.join(labels)}.)", "need_khoa",
+                                  followup={"type": "khoa", "options": labels}, behavior="ask_clarify")
+                if lbl == "same":
+                    text = rest
         timings["generate"] = round(sum(c.seconds for c in calls), 4)
         checks["regenerations"] = regens
         checks["citations"] = cit
@@ -274,7 +308,8 @@ class Pipeline:
             gen = pl.decision == "generate"
             tin = 0
             if gen:
-                msgs = P.build_messages(self.cfg["prompt_version"], q, pl.items, user_ctx, multi_version=pl.multi, top_doc=pl.top_doc)
+                msgs = P.build_messages(self.cfg["prompt_version"], q, pl.items, user_ctx, multi_version=pl.multi, top_doc=pl.top_doc,
+                                       decide_versions=pl.decide_versions)
                 tin = sum(count_tokens([m["content"] for m in msgs]))
             lo, hi = out_tokens
             rows.append({"question": q, "decision": pl.decision, "behavior": "gọi LLM" if gen else {"ask_clarify": "hỏi lại khóa"}.get(pl.decision, "từ chối"),

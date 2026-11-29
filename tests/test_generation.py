@@ -129,7 +129,7 @@ VERS = [chunk("a::1", "d1", "QUYẾT ĐỊNH Ban hành Quy chế đào tạo", "
         chunk("c::1", "d3", "QUYẾT ĐỊNH Ban hành Quy chế đào tạo", "Điều 10. Tối đa 22 tín chỉ.", 39, 99)]
 
 
-def test_detect_versions_same_document_top3_only():
+def test_detect_versions_same_document_topn():
     v = G.detect_versions([c["payload"] for c in VERS])
     assert [(x["khoa_tu"], x["khoa_den"]) for x in v] == [(None, 37), (38, 38), (39, 99)]
     assert G.detect_versions([c["payload"] for c in ONE]) == []
@@ -138,10 +138,10 @@ def test_detect_versions_same_document_top3_only():
     # văn bản KHÁC NHAU chỉ khác khóa (tiêu đề khác ở số khóa): không phải phiên bản của một văn bản
     ver = [chunk("x::1", "d1", "Mức thu học phí Khoá 38", "a", 38, 38), chunk("y::1", "d2", "Mức thu học phí Khoá 39", "b", 39, 39)]
     assert G.detect_versions([c["payload"] for c in ver]) == []
-    # chỉ xét top-3: chunk thứ 2 cùng văn bản khác khóa nằm ở hạng 4 thì không tính
+    # mặc định xét top-5 (hạng 4 vẫn tính); top nhỏ hơn thì không
     far = [chunk("a::1", "d1", "QĐ A", "1", None, 37), chunk("b::1", "d9", "QĐ B", "2"), chunk("c::1", "d8", "QĐ C", "3"),
            chunk("d::1", "d2", "QĐ A", "4", 38, 38)]
-    assert G.detect_versions([c["payload"] for c in far]) == [] and len(G.detect_versions([c["payload"] for c in far], top=4)) == 2
+    assert len(G.detect_versions([c["payload"] for c in far])) == 2 and G.detect_versions([c["payload"] for c in far], top=3) == []
 
 
 def test_multi_version_without_khoa_asks_back_default():
@@ -368,3 +368,100 @@ def test_prompt_v2_puts_pages_in_context_header_and_v1_unchanged():
     assert "Trang:" not in v1 and "[1] (Phạm vi áp dụng: mọi khóa)" in v1
     assert P.prompt_sha256("v1") != P.prompt_sha256("v2")
     assert "đúng số trang ghi ở đầu mỗi đoạn" in P.get_prompt("v2")["system"] and "đúng số trang" not in P.get_prompt("v1")["system"]
+
+
+# ------------------------------------------------------------------------------------------------ v3: top-5, LLM quyết định khi nhiều phiên bản, header mới
+def test_real_config_threshold_and_defaults():
+    from rag.generation.llm import llm_config
+    c = llm_config()
+    assert c["refusal"]["min_dense_cosine"] == 0.45 and c["refusal"]["min_rerank_logit"] is None
+    assert c["prompt_version"] == "v3" and c["multi_version"] == "llm_decide" and c["version_top_n"] == 5
+    assert c["retrieval"]["mode"] == "hybrid" and c["price_per_1m_tokens"] == {"input": 0.15, "output": 0.6}
+
+
+def pipe3(chunks=VERS, llm=None, **over):
+    base = {"prompt_version": "v3", "multi_version": "llm_decide", "version_top_n": 5}
+    base.update(over)
+    return Pipeline(cfg(**base), FakeRetriever(chunks), llm)
+
+
+def test_label_parsing():
+    assert G.parse_behavior_label("HÀNH VI: KHÔNG_TÌM_THẤY") == ("not_found", "")
+    assert G.parse_behavior_label("hành vi: khác theo khóa\nghi chú") == ("different", "ghi chú")
+    assert G.parse_behavior_label("\n  HÀNH VI: GIỐNG_NHAU\nTối đa 25 tín chỉ [1].") == ("same", "Tối đa 25 tín chỉ [1].")
+    assert G.parse_behavior_label("Tối đa 25 tín chỉ [1].")[0] is None and G.parse_behavior_label("HÀNH VI: LINH_TINH")[0] is None
+
+
+def test_versions_detected_do_not_ask_immediately_llm_is_called_with_decision_block():
+    llm = FakeLLM("HÀNH VI: KHÁC_THEO_KHÓA")
+    p = pipe3(llm=llm)
+    r = p.answer("Điều kiện tốt nghiệp là gì?")
+    assert len(llm.calls) == 1 and "HÀNH VI: KHÔNG_TÌM_THẤY" in llm.calls[0][1]["content"] and "GIỐNG_NHAU" in llm.calls[0][1]["content"]
+    assert r.behavior == "ask_clarify" and r.reason == "need_khoa" and r.followup["options"] == ["khóa 37 trở về trước", "khóa 38", "khóa 39 trở đi"]
+    assert "khóa 37 trở về trước; khóa 38; khóa 39 trở đi" in r.answer and r.checks["version_decision"]["label"] == "different"
+
+
+def test_versions_label_not_found_refuses_library_case():
+    llm = FakeLLM("HÀNH VI: KHÔNG_TÌM_THẤY")
+    r = pipe3(llm=llm).answer("Mượn tối đa bao nhiêu cuốn sách ở thư viện?")
+    assert r.behavior == "refuse" and r.reason == "not_in_context" and r.followup is None and len(llm.calls) == 1
+
+
+def test_versions_label_same_answers_and_runs_postchecks():
+    chunks = [chunk("a::1", "d1", "QUY CHẾ", "Sinh viên phải hoàn thành 120 tín chỉ.", None, 37),
+              chunk("b::1", "d2", "QUY CHẾ", "Sinh viên phải hoàn thành 120 tín chỉ.", 38, 38)]
+    ok = "HÀNH VI: GIỐNG_NHAU\nSinh viên phải hoàn thành 120 tín chỉ [1][2]." + chr(10) + "Nguồn:" + chr(10) + "[1] QUY CHẾ" + chr(10) + "[2] QUY CHẾ"
+    r = pipe3(chunks, llm=FakeLLM(ok)).answer("Cần bao nhiêu tín chỉ để tốt nghiệp?")
+    assert r.behavior == "answer" and r.checks["citations"]["ok"] and r.checks["version_decision"]["label"] == "same"
+    assert not r.answer.startswith("HÀNH VI")
+    bad = "HÀNH VI: GIỐNG_NHAU\nSinh viên phải hoàn thành 150 tín chỉ [1]." + chr(10) + "Nguồn: [1] QUY CHẾ"
+    llm = FakeLLM(bad, ok)  # số 150 không có trong context -> sinh lại 1 lần (lần sinh lại không còn nhãn: coi là câu trả lời)
+    r2 = pipe3(chunks, llm=llm).answer("Cần bao nhiêu tín chỉ để tốt nghiệp?")
+    assert len(llm.calls) == 2 and r2.checks["regenerations"] == 1 and not r2.answer.startswith("HÀNH VI")  # dòng nhãn không lọt vào câu trả lời
+
+
+def test_unparsable_label_does_not_guess_asks_back():
+    r = pipe3(llm=FakeLLM("Tối đa 25 tín chỉ [1].")).answer("Tối đa bao nhiêu tín chỉ?")
+    assert r.behavior == "ask_clarify" and r.checks["version_decision"]["label"] == "unparsed"
+
+
+def test_versions_within_top5_but_not_top3_are_detected():
+    cs = [chunk("a::1", "d1", "QĐ A", "1", None, 37), chunk("b::1", "d9", "QĐ B", "2"), chunk("c::1", "d8", "QĐ C", "3"),
+          chunk("d::1", "d2", "QĐ A", "4", 38, 38), chunk("e::1", "d7", "QĐ E", "5")]
+    llm = FakeLLM("HÀNH VI: KHÁC_THEO_KHÓA")
+    assert pipe3(cs, llm=llm).answer("x?").behavior == "ask_clarify"
+    assert pipe3(cs, llm=FakeLLM("Câu trả lời [1].\nNguồn: [1] a"), version_top_n=3).answer("x?").behavior == "answer"  # top-3: không phát hiện
+
+
+def test_ask_clarify_config_still_asks_without_llm_and_old_prompts_fall_back():
+    p = Pipeline(cfg(prompt_version="v3", multi_version="ask_clarify"), FakeRetriever(VERS), FakeLLM("x"))
+    assert p.answer("x?").behavior == "ask_clarify" and p.llm.calls == []
+    p2 = Pipeline(cfg(prompt_version="v2", multi_version="llm_decide"), FakeRetriever(VERS), FakeLLM("x"))  # v2 chưa có khối quyết định
+    assert p2.answer("x?").behavior == "ask_clarify" and p2.llm.calls == []
+
+
+def test_prompt_v3_header_rules_and_older_versions_unchanged():
+    items = [{"text": "[T] a", "scope": "mọi khóa", "page_start": 3, "page_end": 4, "doc_type": "thong_bao", "date": "2024-11-13"},
+             {"text": "[T] b", "scope": "khóa 38", "page_start": 7, "page_end": 7, "doc_type": "quy_che", "date": None}]
+    v3 = P.build_messages("v3", "q", items)[1]["content"]
+    assert "[1] (Loại: thông báo; Ngày văn bản: 13/11/2024; Phạm vi khóa: không nêu giới hạn khóa; Trang: 3–4)" in v3
+    assert "[2] (Loại: quy chế; Phạm vi khóa: khóa 38; Trang: 7)" in v3
+    assert "mọi khóa" not in v3.split("CÁC ĐOẠN VĂN BẢN:")[1]
+    s = P.get_prompt("v3")["system"]
+    for must in ("không nêu giới hạn khóa", "tuyệt đối không diễn giải thành", "MỘT đợt", "tối đa 2 ví dụ", "NƠI tra cứu", "không nói \"không tìm thấy\""):
+        assert must in s, must
+    assert "[1] (Phạm vi áp dụng: mọi khóa; Trang: 3–4)" in P.build_messages("v2", "q", items)[1]["content"]
+    assert "Trang:" not in P.build_messages("v1", "q", items)[1]["content"]
+    assert len({P.prompt_sha256(v) for v in ("v1", "v2", "v3")}) == 3
+    d = P.build_messages("v3", "q", items, decide_versions=True)[1]["content"]
+    assert "HÀNH VI: KHÔNG_TÌM_THẤY" in d and "KHÁC_THEO_KHÓA" in d and "GIỐNG_NHAU" in d
+    assert "HÀNH VI" not in P.build_messages("v3", "q", items)[1]["content"]
+
+
+def test_v3_context_header_goes_into_number_support_and_items_carry_doc_type_and_date():
+    cs = [chunk("a::1", "d1", "THÔNG BÁO Lịch", "Nộp hồ sơ.", None, None)]
+    cs[0]["payload"].update({"doc_type": "thong_bao", "issued_date": "2024-11-13"})
+    llm = FakeLLM("Thông báo ngày 13/11/2024 yêu cầu nộp hồ sơ [1]." + chr(10) + "Nguồn: [1] THÔNG BÁO Lịch, trang 1")
+    r = Pipeline(cfg(prompt_version="v3", multi_version="llm_decide"), FakeRetriever(cs), llm).answer("Nộp hồ sơ khi nào?")
+    assert r.behavior == "answer" and r.checks["numbers"]["unsupported_numbers"] == []  # ngày trong tiêu đề đoạn là căn cứ hợp lệ
+    assert "Ngày văn bản: 13/11/2024" in llm.calls[0][1]["content"]

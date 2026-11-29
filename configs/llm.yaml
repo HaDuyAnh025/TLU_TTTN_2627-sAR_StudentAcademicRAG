@@ -3,7 +3,7 @@ model: gpt-4o-mini            # theo stack đã chốt; đổi được
 temperature: 0
 max_output_tokens: 600
 price_per_1m_tokens: {input: 0.15, output: 0.60}   # USD / 1 triệu token (gpt-4o-mini); null thì chỉ báo token, không quy ra tiền
-prompt_version: v2   # v2 = v1 + số trang trong tiêu đề mỗi đoạn (để mục Nguồn có trang)
+prompt_version: v3   # v3 = v2 + loại văn bản, ngày, phạm vi khóa trung tính trong tiêu đề đoạn + quy tắc mới + khối quyết định nhiều phiên bản
 usage_log: data/processed/llm_usage.jsonl
 
 # Retrieval cho tầng trả lời. Cấu hình cuối (rerank, ngưỡng) sẽ chốt từ kết quả chấm trên tập dev.
@@ -12,15 +12,18 @@ retrieval: {config: c2, mode: hybrid}   # mode: dense | bm25 | hybrid | hybrid_r
 # Cổng độ liên quan: từ chối khi điểm thấp hơn ngưỡng. null = TẮT kiểm tra đó (chờ đường cong trên tập dev).
 # KHÔNG dùng điểm RRF (chỉ dựa vào hạng nên không phân biệt được câu ngoài phạm vi).
 refusal:
-  min_dense_cosine: null      # so với max_dense_cosine (cosine cao nhất của truy vấn dense)
+  min_dense_cosine: 0.45      # TẠM: chỉ chặn câu lạc đề rõ (như thời tiết, cosine ~0,40). Ngưỡng thật chọn trên tập dev bằng đường cong
   min_rerank_logit: null      # so với max_rerank_logit (chỉ có ở mode có rerank)
 
-# Chỉ hỏi lại khóa khi QUA cổng độ liên quan VÀ trong top-3 có >= 2 chunk thuộc CÙNG một văn bản gốc (cùng tiêu đề chuẩn hóa) nhưng khác phạm vi khóa,
-# mà câu hỏi và user_ctx không có khóa. Văn bản khác nhau chỉ khác khóa (vd học phí K38 và K39): KHÔNG hỏi lại, trả lời theo văn bản có điểm cao nhất.
+# Nhiều phiên bản của cùng một văn bản (cùng tiêu đề, khác phạm vi khóa) trong top-N, mà câu hỏi và user_ctx không có khóa.
+# Văn bản KHÁC NHAU chỉ khác khóa (vd học phí K38 và K39): không tính là nhiều phiên bản; trả lời theo văn bản điểm cao nhất, nêu rõ phạm vi khóa.
+version_top_n: 5
 # Hành vi khi phát hiện nhiều phiên bản:
-#   ask_clarify   = hỏi lại "Bạn là sinh viên khóa nào?" (mặc định, KHÔNG đoán)
+#   llm_decide    = (mặc định) gọi LLM với khối quyết định: không đoạn nào trả lời được -> KHÔNG TÌM THẤY (refuse); có trả lời nhưng khác nhau
+#                   giữa các khóa -> hỏi lại khóa và liệt kê các phiên bản; giống nhau -> trả lời. Cần prompt có khối version_decision (v3).
+#   ask_clarify   = hỏi lại "Bạn là sinh viên khóa nào?" ngay, không gọi LLM
 #   multi_version = trả lời tách theo từng phiên bản, ghi rõ áp dụng cho khóa nào
-multi_version: ask_clarify
+multi_version: llm_decide
 
 # Hậu kiểm: số lần sinh lại tối đa khi trích dẫn hoặc số liệu không đạt
 max_regenerations: 1

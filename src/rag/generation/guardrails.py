@@ -56,8 +56,8 @@ def _norm_title(t: str | None) -> str:
     return re.sub(r"\s+", " ", t).strip()
 
 
-def detect_versions(chunks: list[dict], top: int = 3) -> list[dict]:
-    """chunks: payload các chunk theo thứ hạng (có doc_id, title, khoa_tu, khoa_den). Chỉ xét `top` chunk đầu. Có nhiều phiên bản khi
+def detect_versions(chunks: list[dict], top: int = 5) -> list[dict]:
+    """chunks: payload các chunk theo thứ hạng (có doc_id, title, khoa_tu, khoa_den). Chỉ xét `top` chunk đầu (mặc định top-5). Có nhiều phiên bản khi
     >= 2 chunk trong top thuộc CÙNG một văn bản gốc (cùng tiêu đề chuẩn hóa) nhưng khác phạm vi khóa (khoa_tu, khoa_den) và khác doc_id.
     Trả [{khoa_tu, khoa_den, doc_ids, title}] (sắp theo khóa) hoặc []."""
     groups: dict[str, dict[tuple, set]] = {}
@@ -78,6 +78,30 @@ def detect_versions(chunks: list[dict], top: int = 3) -> list[dict]:
             if len(cand) > len(best):
                 best = cand
     return sorted(best, key=lambda v: v["khoa_tu"] if v["khoa_tu"] is not None else -1)  # bản "khóa trở về trước" (khoa_tu null) đứng đầu
+
+
+# ------------------------------------------------------------------------------------------------ nhãn hành vi (nhiều phiên bản)
+LABELS = {"khong tim thay": "not_found", "khac theo khoa": "different", "giong nhau": "same"}
+LABEL_RE = re.compile(r"h[aà]nh\s*vi\s*:\s*([^\n]+)", re.I)
+
+
+def _plain(s: str) -> str:
+    s = unicodedata.normalize("NFD", s.lower().replace("đ", "d"))
+    s = "".join(ch for ch in s if unicodedata.category(ch) != "Mn")
+    return re.sub(r"[^a-z]+", " ", s).strip()
+
+
+def parse_behavior_label(text: str) -> tuple[str | None, str]:
+    """Dòng đầu cố định "HÀNH VI: KHÔNG_TÌM_THẤY | KHÁC_THEO_KHÓA | GIỐNG_NHAU". Trả (not_found | different | same | None nếu không đọc được, phần còn lại)."""
+    lines = text.strip().split("\n")
+    first = next((i for i, l in enumerate(lines) if l.strip()), None)
+    if first is None:
+        return None, ""
+    m = LABEL_RE.search(lines[first])
+    if not m:
+        return None, text.strip()
+    label = LABELS.get(_plain(m.group(1)))
+    return label, "\n".join(lines[first + 1:]).strip()
 
 
 # ------------------------------------------------------------------------------------------------ trích dẫn
