@@ -288,9 +288,34 @@ class Pipeline:
             return refuse(msg, "need_khoa", followup=fu, behavior="ask_clarify")
         multi = pl.multi
 
+        # (c') Quyết định đa phiên bản kiểu v5_json_quote: gọi riêng (JSON strict + trích dẫn nguyên văn), rồi mới sinh câu trả lời bình thường
+        decide_text = pl.decide_versions
+        if pl.decide_versions and cfg.get("version_decision", "v4_text") == "v5_json_quote":
+            td = time.perf_counter()
+            dr = self.llm.chat(P.build_messages_decision(query, items, user_ctx), "v5_decision", response_format=P.DECISION_V5_SCHEMA,
+                               max_tokens=int(cfg.get("version_decision_max_tokens", P.DECISION_V5_MAX_TOKENS)))
+            calls.append(dr)
+            timings["decision"] = round(time.perf_counter() - td, 4)
+            timings["generate"] = timings["decision"]
+            d = G.parse_decision_json(dr.text)
+            checks["version_decision"] = {"mode": "v5_json_quote", "sha256": P.decision_v5_sha256()[:12], "json": d if d is not None else "invalid"}
+            if d is None:  # JSON lỗi hoặc thiếu trường: hỏi lại, không đoán
+                msg, fu = self._clarify(pl)
+                return refuse(msg, "need_khoa", followup=fu, behavior="ask_clarify")
+            if not d["tra_loi_duoc"]:
+                return refuse(P.MSG_LOW_SCORE.format(contact=self.contact_for(query)), "not_in_context")
+            quote_ok = G.quote_in_context(d["trich_dan"], [i["text"] for i in items])
+            checks["version_decision"]["quote_ok"] = quote_ok
+            if not quote_ok:
+                return refuse(P.MSG_LOW_SCORE.format(contact=self.contact_for(query)), "quote_not_in_context")
+            if d["khac_theo_khoa"]:
+                msg, fu = self._clarify(pl)
+                return refuse(msg, "need_khoa", followup=fu, behavior="ask_clarify")
+            decide_text = False  # true + false: sinh câu trả lời bình thường (prompt v4)
+
         # (d) Sinh câu trả lời có đánh số [1]..[n]
         messages = P.build_messages(base["prompt_version"], query, items, user_ctx, multi_version=multi, top_doc=pl.top_doc,
-                                   decide_versions=pl.decide_versions)
+                                   decide_versions=decide_text)
         pp = P.get_prompt(base["prompt_version"])
         context_text = "\n".join(f"{P.header(i, pp.get('pages', False), pp.get('meta', False))}\n{i['text']}" for i in items)  # gồm tiêu đề (khóa, ngày, trang) đã đưa vào prompt
         t = time.perf_counter()
@@ -299,7 +324,7 @@ class Pipeline:
         text = r.text
 
         # nhiều phiên bản theo khóa: LLM trả về nhãn hành vi ở dòng đầu
-        if pl.decide_versions:
+        if decide_text:
             label, rest = G.parse_behavior_label(text)
             checks["version_decision"] = {"label": label or "unparsed"}
             timings["generate"] = round(time.perf_counter() - t, 4)
@@ -351,12 +376,12 @@ class Pipeline:
                               base["prompt_version"])
             calls.append(r)
             text = r.text
-            if pl.decide_versions or pp.get("answer_label"):  # prompt vẫn có nhãn: xử lý/bỏ dòng nhãn nếu mô hình viết lại nó
+            if decide_text or pp.get("answer_label"):  # prompt vẫn có nhãn: xử lý/bỏ dòng nhãn nếu mô hình viết lại nó
                 lbl, rest = G.parse_behavior_label(text)
                 if lbl == "not_found":
                     checks["regen_label"] = lbl
                     return refuse(P.MSG_LOW_SCORE.format(contact=self.contact_for(query)), "not_in_context")
-                if lbl == "different" and pl.decide_versions:
+                if lbl == "different" and decide_text:
                     checks["regen_label"] = lbl
                     msg, fu = self._clarify(pl)
                     return refuse(msg, "need_khoa", followup=fu, behavior="ask_clarify")

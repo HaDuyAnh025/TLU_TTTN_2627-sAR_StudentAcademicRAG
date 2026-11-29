@@ -38,10 +38,11 @@ class FakeRetriever:
 
 class FakeLLM:
     def __init__(self, *texts):
-        self.texts, self.calls = list(texts), []
+        self.texts, self.calls, self.kwargs = list(texts), [], []
 
-    def chat(self, messages, prompt_version=None):
+    def chat(self, messages, prompt_version=None, **kw):
         self.calls.append(messages)
+        self.kwargs.append(kw)
         t = self.texts.pop(0) if len(self.texts) > 1 else self.texts[0]
         return LLMResult(t, 100, 40, 0.5, "stop")
 
@@ -616,3 +617,80 @@ def test_warmup_is_separate_from_answer_timings():
     p.warmup()
     r = p.answer("Học phí học lại?")
     assert "warmup" not in r.timings and "total" in r.timings
+
+
+# ------------------------------------------------------------------------------------------------ v5_json_quote
+import json as _json
+
+
+def j(tl=True, q="Tối đa 25 tín chỉ", kk=False):
+    return _json.dumps({"tra_loi_duoc": tl, "trich_dan": q, "khac_theo_khoa": kk}, ensure_ascii=False)
+
+
+def pipe5(llm, **over):
+    return pipe4(VERS, llm, groups={}, version_decision="v5_json_quote", **over)
+
+
+ANS5 = "HÀNH VI: TRẢ_LỜI" + chr(10) + "- Tối đa 25 tín chỉ [1]." + chr(10)*2 + "Nguồn:" + chr(10) + "[1] QUYẾT ĐỊNH Ban hành Quy chế đào tạo, trang 1-2"
+
+
+def test_v5_default_config_keeps_v4_text_as_baseline():
+    from rag.generation.llm import llm_config
+    assert llm_config()["version_decision"] == "v4_text"
+
+
+def test_v5_schema_is_strict_three_fields_in_order():
+    s = P.DECISION_V5_SCHEMA["json_schema"]
+    assert s["strict"] is True and s["schema"]["additionalProperties"] is False
+    assert list(s["schema"]["properties"]) == ["tra_loi_duoc", "trich_dan", "khac_theo_khoa"] and s["schema"]["required"] == list(s["schema"]["properties"])
+    assert "TRỰC TIẾP" in P.DECISION_V5_SYSTEM and "khác Trường Đại học Thăng Long" in P.DECISION_V5_SYSTEM
+
+
+def test_v5_fabricated_quote_refuses():
+    llm = FakeLLM(j(q="Sinh viên được mượn tối đa 10 cuốn sách"))
+    r = pipe5(llm).answer("Mượn tối đa bao nhiêu cuốn sách?")
+    assert r.behavior == "refuse" and r.reason == "quote_not_in_context" and len(llm.calls) == 1
+    assert llm.kwargs[0]["max_tokens"] == 120 and llm.kwargs[0]["response_format"]["json_schema"]["strict"] is True
+
+
+def test_v5_empty_quote_with_true_refuses():
+    assert pipe5(FakeLLM(j(q=""))).answer("Tối đa bao nhiêu tín chỉ?").reason == "quote_not_in_context"
+
+
+def test_v5_real_quote_same_goes_on_to_normal_answer_with_v4_prompt():
+    llm = FakeLLM(j(q="Điều 10.  Tối đa 25" + chr(10) + "tín chỉ"), ANS5)  # khác khoảng trắng/xuống dòng vẫn là chuỗi con sau chuẩn hóa
+    r = pipe5(llm).answer("Tối đa bao nhiêu tín chỉ?")
+    assert r.behavior == "answer" and r.checks["version_decision"]["quote_ok"] is True and len(llm.calls) == 2
+    assert "dòng ĐẦU TIÊN" not in llm.calls[1][1]["content"] and "HÀNH VI: KHÁC_THEO_KHÓA" not in llm.calls[1][1]["content"]  # không còn khối quyết định v4_text
+    assert r.usage["calls"] == 2 if "calls" in r.usage else True
+
+
+def test_v5_different_by_khoa_asks_back_with_versions():
+    llm = FakeLLM(j(kk=True))
+    r = pipe5(llm).answer("Tối đa bao nhiêu tín chỉ?")
+    assert r.behavior == "ask_clarify" and r.reason == "need_khoa" and len(llm.calls) == 1 and r.followup["type"] == "khoa"
+
+
+def test_v5_not_answerable_refuses_without_second_call():
+    llm = FakeLLM(j(tl=False, q=""))
+    r = pipe5(llm).answer("Học phí Trường Đại học Kinh tế Quốc dân?")
+    assert r.behavior == "refuse" and r.reason == "not_in_context" and len(llm.calls) == 1
+
+
+@pytest.mark.parametrize("bad", ["không phải json", '{"tra_loi_duoc": true, "trich_dan": "Tối đa 25 tín chỉ"}', '{"tra_loi_duoc": "true", "trich_dan": "x", "khac_theo_khoa": false}',
+                                 "[]", ""])
+def test_v5_bad_json_asks_back(bad):
+    r = pipe5(FakeLLM(bad)).answer("Tối đa bao nhiêu tín chỉ?")
+    assert r.behavior == "ask_clarify" and r.checks["version_decision"]["json"] == "invalid"
+
+
+def test_v5_not_used_when_single_version_or_khoa_known():
+    llm = FakeLLM(GOOD)
+    r = pipe4(ONE, llm, version_decision="v5_json_quote").answer("Học phí học lại là bao nhiêu?")
+    assert r.behavior == "answer" and len(llm.calls) == 1 and "mode" not in r.checks.get("version_decision", {})
+
+
+def test_v4_text_still_works_unchanged_when_selected():
+    llm = FakeLLM("HÀNH VI: KHÁC_THEO_KHÓA")
+    r = pipe4(VERS, llm, groups={}, version_decision="v4_text").answer("Tối đa bao nhiêu tín chỉ?")
+    assert r.behavior == "ask_clarify" and len(llm.calls) == 1 and "response_format" not in llm.kwargs[0]

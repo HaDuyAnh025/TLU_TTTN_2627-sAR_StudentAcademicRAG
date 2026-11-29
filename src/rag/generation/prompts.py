@@ -132,6 +132,48 @@ PROMPTS = {
            "meta": True, "version_decision": VERSION_DECISION_V4, "answer_label": True},
 }
 
+# ------------------------------------------------------------------------------------------------ quyết định đa phiên bản v5_json_quote
+# Gọi riêng (structured output, strict): KHÔNG sinh câu trả lời. Chỉ khi tra_loi_duoc=true và khac_theo_khoa=false mới gọi tiếp prompt trả lời (v4).
+DECISION_V5_SYSTEM = (
+    "Bạn là bộ lọc kiểm tra cho trợ lý tra cứu học vụ của Trường Đại học Thăng Long. Bạn KHÔNG trả lời câu hỏi, chỉ trả về JSON đúng 3 trường theo thứ tự:\n"
+    "1. tra_loi_duoc: true CHỈ KHI có một đoạn văn bản trả lời TRỰC TIẾP đúng câu hỏi. Câu hỏi về trường hoặc đơn vị khác Trường Đại học Thăng Long, "
+    "hoặc về chủ đề không có trong các đoạn, hoặc chỉ có đoạn nói gần giống/nhắc qua: false.\n"
+    "2. trich_dan: chép NGUYÊN VĂN (từng chữ, không sửa, không tóm tắt, tối đa 40 từ) câu hoặc cụm từ trong đoạn trả lời trực tiếp câu hỏi; "
+    "chuỗi rỗng nếu tra_loi_duoc=false.\n"
+    "3. khac_theo_khoa: true CHỈ KHI chính nội dung trả lời cho đúng câu hỏi KHÁC NHAU giữa các phiên bản/khóa trong các đoạn; "
+    "false nếu giống nhau hoặc chỉ có một phiên bản liên quan; false nếu tra_loi_duoc=false."
+)
+DECISION_V5_USER = "Câu hỏi: {question}\n{ctx_line}\nCác đoạn văn bản:\n{context}"
+DECISION_V5_SCHEMA = {
+    "type": "json_schema",
+    "json_schema": {
+        "name": "quyet_dinh_phien_ban", "strict": True,
+        "schema": {"type": "object", "additionalProperties": False, "required": ["tra_loi_duoc", "trich_dan", "khac_theo_khoa"],
+                   "properties": {"tra_loi_duoc": {"type": "boolean"},
+                                  "trich_dan": {"type": "string", "description": "chép nguyên văn từ đoạn, tối đa 40 từ; rỗng nếu không có"},
+                                  "khac_theo_khoa": {"type": "boolean"}}},
+    },
+}
+DECISION_V5_MAX_TOKENS = 120
+
+
+def decision_v5_sha256() -> str:
+    import hashlib
+    import json as _j
+    return hashlib.sha256((DECISION_V5_SYSTEM + DECISION_V5_USER + _j.dumps(DECISION_V5_SCHEMA, sort_keys=True)).encode("utf-8")).hexdigest()
+
+
+def build_messages_decision(question: str, items: list[dict], user_ctx: dict | None = None, pages: bool = True, meta: bool = True) -> list[dict]:
+    bits = []
+    if user_ctx and user_ctx.get("khoa") is not None:
+        bits.append(f"khóa {user_ctx['khoa']}")
+    if user_ctx and user_ctx.get("bac_dao_tao"):
+        bits.append(f"bậc {user_ctx['bac_dao_tao']}")
+    ctx_line = f"(Thông tin người hỏi: {', '.join(bits)})" if bits else ""
+    user = DECISION_V5_USER.format(question=question, ctx_line=ctx_line, context=format_context(items, pages, meta))
+    return [{"role": "system", "content": DECISION_V5_SYSTEM}, {"role": "user", "content": user}]
+
+
 # Thông báo cố định (không qua LLM)
 MSG_LOW_SCORE = "Mình không tìm thấy thông tin này trong các văn bản của Trường. Bạn có thể liên hệ {contact} để được hỗ trợ."
 MSG_NO_RESULTS = MSG_LOW_SCORE

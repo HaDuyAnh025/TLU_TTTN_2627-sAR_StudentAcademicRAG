@@ -57,15 +57,19 @@ class OpenAILLM:
             self._client = OpenAI(max_retries=0)
         return self._client
 
-    def chat(self, messages: list[dict], prompt_version: str | None = None) -> LLMResult:
+    def chat(self, messages: list[dict], prompt_version: str | None = None, response_format: dict | None = None,
+             max_tokens: int | None = None) -> LLMResult:
+        """response_format: vd {"type": "json_schema", ...} (structured output); max_tokens: ghi đè max_output_tokens cho lần gọi này."""
         import openai
         from rag.embedding.openai_embedder import is_quota_error
         c = self.cfg
         for attempt in range(self.max_retries + 1):
             try:
                 t0 = time.time()
+                kw = {"response_format": response_format} if response_format else {}
                 resp = self._get_client().chat.completions.create(
-                    model=c["model"], messages=messages, temperature=c.get("temperature", 0), max_completion_tokens=c.get("max_output_tokens", 600))
+                    model=c["model"], messages=messages, temperature=c.get("temperature", 0),
+                    max_completion_tokens=max_tokens or c.get("max_output_tokens", 600), **kw)
                 secs = time.time() - t0
                 u = resp.usage
                 ch = resp.choices[0]

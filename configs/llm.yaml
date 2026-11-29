@@ -26,6 +26,13 @@ version_top_n: 5
 # Khi hỏi lại, danh sách phiên bản lấy từ configs/version_groups.yaml (đủ các phiên bản còn hiệu lực của nhóm), top-N chỉ dùng để phát hiện.
 #   multi_version = trả lời tách theo từng phiên bản, ghi rõ áp dụng cho khóa nào
 multi_version: llm_decide
+# Cách LLM quyết định khi nhiều phiên bản (chỉ có tác dụng khi multi_version = llm_decide):
+#   v4_text       = (mốc, hiện tại) LLM viết nhãn "HÀNH VI: ..." ở dòng đầu rồi viết tiếp câu trả lời trong cùng một lần gọi
+#   v5_json_quote = gọi riêng, structured output strict {tra_loi_duoc, trich_dan, khac_theo_khoa}; trich_dan phải là chuỗi con nguyên văn của đoạn
+#                   (NFC + gộp khoảng trắng) nếu không -> refuse "quote_not_in_context". false -> refuse not_in_context; true+khác khóa -> hỏi lại;
+#                   true+giống nhau -> sinh câu trả lời bình thường (prompt_version). JSON lỗi/thiếu trường -> hỏi lại (không đoán)
+version_decision: v4_text
+version_decision_max_tokens: 120   # chỉ dùng cho v5_json_quote
 
 # Hậu kiểm: số lần sinh lại tối đa khi trích dẫn hoặc số liệu không đạt
 max_regenerations: 1

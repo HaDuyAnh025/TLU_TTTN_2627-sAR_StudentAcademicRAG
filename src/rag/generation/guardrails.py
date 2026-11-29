@@ -227,3 +227,29 @@ def citation_coverage(text: str) -> dict:
 def uncited_numeric_items(text: str) -> list[str]:
     """Ý có con số / mã học phần nhưng KHÔNG có [k] (sinh lại nếu còn lượt)."""
     return [x[:120] for x in answer_items(text) if not CITE_RE.search(x) and (extract_numbers(x) or extract_codes(x))]
+
+
+# ------------------------------------------------------------------------------------------------ quyết định v5_json_quote
+def _norm_quote(s: str) -> str:
+    import unicodedata
+    return " ".join(unicodedata.normalize("NFC", s).split())
+
+
+def quote_in_context(quote: str, passages: list[str]) -> bool:
+    """trich_dan phải là chuỗi con NGUYÊN VĂN của một đoạn (sau NFC + gộp khoảng trắng). Chuỗi rỗng = không đạt."""
+    q = _norm_quote(quote or "")
+    return bool(q) and any(q in _norm_quote(p) for p in passages)
+
+
+def parse_decision_json(text: str) -> dict | None:
+    """Đúng 3 trường đúng kiểu; JSON lỗi/thiếu trường/sai kiểu -> None (không đoán)."""
+    import json
+    try:
+        d = json.loads(text)
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(d, dict) or not {"tra_loi_duoc", "trich_dan", "khac_theo_khoa"} <= set(d):
+        return None
+    if not (isinstance(d["tra_loi_duoc"], bool) and isinstance(d["khac_theo_khoa"], bool) and isinstance(d["trich_dan"], str)):
+        return None
+    return d
