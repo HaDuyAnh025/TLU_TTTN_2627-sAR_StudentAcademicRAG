@@ -146,8 +146,8 @@ docs:
     posted_date: '2025-09-05'
     issued_date: '2025-09-05'
     status: hieu_luc
-    khoa_tu: null
-    khoa_den: null
+    khoa_tu: 38
+    khoa_den: 38
     nganh: null
     goi_y_khoa: []
     bac_dao_tao: dai_hoc
@@ -389,7 +389,7 @@ docs:
     trung_voi: null
   drive-10Zt1l0FfOSkHn0CoTrc-hNGr-KbwFYHa:
     file: drive-10Zt1l0FfOSkHn0CoTrc-hNGr-KbwFYHa.pdf
-    doc_type: ke_hoach
+    doc_type: thong_bao
     in_scope: true
     do_chac: da_duyet
     ly_do: ke_hoach:'thi lại'
@@ -1119,7 +1119,7 @@ docs:
     issued_date: '2024-08-19'
     status: hieu_luc
     khoa_tu: null
-    khoa_den: null
+    khoa_den: 37
     nganh: null
     goi_y_khoa:
     - khóa 36
@@ -3989,8 +3989,8 @@ docs:
     do_chac: da_duyet
     ly_do: tiêu đề THÔNG BÁO, không khớp loại nào
     tieu_de: THÔNG BÁO TRIỂN KHAI HƯỚNG DẪN VÀ THỰC HIỆN
-    title: THÔNG BÁO TRIỂN KHAI HƯỚNG DẪN VÀ THỰC HIỆN
-    doc_heading: THÔNG BÁO TRIỂN KHAI HƯỚNG DẪN VÀ THỰC HIỆN
+    title: THÔNG BÁO TRIỂN KHAI HƯỚNG DẪN VÀ THỰC HIỆN – HK1 năm học 2026–2027
+    doc_heading: THÔNG BÁO TRIỂN KHAI HƯỚNG DẪN VÀ THỰC HIỆN – HK1 năm học 2026–2027
     source_url: https://thanglong.edu.vn/vi/thong-bao/thong-bao-trien-khai-huong-dan-va-thuc-hien-khoa-luan-tot-nghiep-nganh-ngon-ngu-anh-hoc-ky-i-nam-hoc-2026-2027
     source_urls:
     - https://thanglong.edu.vn/vi/thong-bao/thong-bao-trien-khai-huong-dan-va-thuc-hien-khoa-luan-tot-nghiep-nganh-ngon-ngu-anh-hoc-ky-i-nam-hoc-2026-2027
@@ -4293,8 +4293,8 @@ docs:
     do_chac: da_duyet
     ly_do: tiêu đề THÔNG BÁO, không khớp loại nào
     tieu_de: THÔNG BÁO TRIỂN KHAI HƯỚNG DẪN VÀ THỰC HIỆN
-    title: THÔNG BÁO TRIỂN KHAI HƯỚNG DẪN VÀ THỰC HIỆN
-    doc_heading: THÔNG BÁO TRIỂN KHAI HƯỚNG DẪN VÀ THỰC HIỆN
+    title: THÔNG BÁO TRIỂN KHAI HƯỚNG DẪN VÀ THỰC HIỆN – HK3 nhóm 1 năm học 2023–2024
+    doc_heading: THÔNG BÁO TRIỂN KHAI HƯỚNG DẪN VÀ THỰC HIỆN – HK3 nhóm 1 năm học 2023–2024
     source_url: https://thanglong.edu.vn/vi/thong-bao/thong-bao-huong-dan-khoa-luan-tot-nghiep-nganh-ngon-ngu-anh-hk3n1-2023-2024
     source_urls:
     - https://thanglong.edu.vn/vi/thong-bao/thong-bao-huong-dan-khoa-luan-tot-nghiep-nganh-ngon-ngu-anh-hk3n1-2023-2024
@@ -4954,13 +4954,13 @@ docs:
     trung_voi: null
   drive-1KSHgsVnjO7TaPKIhmI64EE2BntoirplD:
     file: drive-1KSHgsVnjO7TaPKIhmI64EE2BntoirplD.pdf
-    doc_type: quy_che
+    doc_type: thong_bao
     in_scope: true
     do_chac: da_duyet
     ly_do: ke_hoach:'thi lại'; quy_che:'quy định'; tiêu đề trích được quá ngắn, so với title manifest
     tieu_de: QUY ĐỊNH ĐĂNG KÝ THI LẠI
-    title: QUY ĐỊNH ĐĂNG KÝ THI LẠI
-    doc_heading: QUY ĐỊNH ĐĂNG KÝ THI LẠI
+    title: QUY ĐỊNH ĐĂNG KÝ THI LẠI – học kỳ I, nhóm 2, năm học 2024–2025
+    doc_heading: QUY ĐỊNH ĐĂNG KÝ THI LẠI – học kỳ I, nhóm 2, năm học 2024–2025
     source_url: https://thanglong.edu.vn/vi/thong-bao/thong-bao-dang-ky-thi-lai-hki-nhom-2-nam-hoc-2024-2025
     source_urls:
     - https://thanglong.edu.vn/vi/thong-bao/thong-bao-dang-ky-thi-lai-hki-nhom-2-nam-hoc-2024-2025
@@ -5290,8 +5290,8 @@ docs:
     do_chac: da_duyet
     ly_do: tiêu đề THÔNG BÁO, không khớp loại nào
     tieu_de: THÔNG BÁO TRIỂN KHAI HƯỚNG DẪN VÀ THỰC HIỆN
-    title: THÔNG BÁO TRIỂN KHAI HƯỚNG DẪN VÀ THỰC HIỆN
-    doc_heading: THÔNG BÁO TRIỂN KHAI HƯỚNG DẪN VÀ THỰC HIỆN
+    title: THÔNG BÁO TRIỂN KHAI HƯỚNG DẪN VÀ THỰC HIỆN – HK3 nhóm 2 năm học 2024–2025
+    doc_heading: THÔNG BÁO TRIỂN KHAI HƯỚNG DẪN VÀ THỰC HIỆN – HK3 nhóm 2 năm học 2024–2025
     source_url: https://thanglong.edu.vn/vi/thong-bao/thong-bao-trien-khai-huong-dan-va-thuc-hien-khoa-luan-tot-nghiep-nganh-ngon-ngu-anh-hoc-ky-iii-nhom-2-nam-hoc-2024-2025
     source_urls:
     - https://thanglong.edu.vn/vi/thong-bao/thong-bao-trien-khai-huong-dan-va-thuc-hien-khoa-luan-tot-nghiep-nganh-ngon-ngu-anh-hoc-ky-iii-nhom-2-nam-hoc-2024-2025
@@ -5399,8 +5399,8 @@ docs:
     do_chac: da_duyet
     ly_do: tiêu đề THÔNG BÁO, không khớp loại nào
     tieu_de: THÔNG BÁO TRIỂN KHAI HƯỚNG DẪN VÀ THỰC HIỆN
-    title: THÔNG BÁO TRIỂN KHAI HƯỚNG DẪN VÀ THỰC HIỆN
-    doc_heading: THÔNG BÁO TRIỂN KHAI HƯỚNG DẪN VÀ THỰC HIỆN
+    title: THÔNG BÁO TRIỂN KHAI HƯỚNG DẪN VÀ THỰC HIỆN – HK2 nhóm 2 năm học 2024–2025
+    doc_heading: THÔNG BÁO TRIỂN KHAI HƯỚNG DẪN VÀ THỰC HIỆN – HK2 nhóm 2 năm học 2024–2025
     source_url: https://thanglong.edu.vn/vi/thong-bao/thong-bao-huong-dan-va-thuc-hien-khoa-luan-tot-nghiep-nganh-ngon-ngu-anh-hoc-ky-ii-nhom-2-nam-hoc-2024-2025
     source_urls:
     - https://thanglong.edu.vn/vi/thong-bao/thong-bao-huong-dan-va-thuc-hien-khoa-luan-tot-nghiep-nganh-ngon-ngu-anh-hoc-ky-ii-nhom-2-nam-hoc-2024-2025
@@ -5862,7 +5862,7 @@ docs:
     - k37
     bac_dao_tao: dai_hoc
     ghi_chu_duyet: khóa ghi rõ trong tiêu đề
-    trung_voi: null
+    trung_voi: drive-1Z2ZGw9oFM8ocGQGnu6-baVOHXaaOeHxz
   drive-1obN65TNPehnHzxa9x42FhpdNWDCbjnJP:
     file: drive-1obN65TNPehnHzxa9x42FhpdNWDCbjnJP.pdf
     doc_type: lich_thi
@@ -6730,8 +6730,8 @@ docs:
     do_chac: da_duyet
     ly_do: tiêu đề THÔNG BÁO, không khớp loại nào
     tieu_de: THÔNG BÁO TRIỂN KHAI HƯỚNG DẪN VÀ THỰC HIỆN
-    title: THÔNG BÁO TRIỂN KHAI HƯỚNG DẪN VÀ THỰC HIỆN
-    doc_heading: THÔNG BÁO TRIỂN KHAI HƯỚNG DẪN VÀ THỰC HIỆN
+    title: THÔNG BÁO TRIỂN KHAI HƯỚNG DẪN VÀ THỰC HIỆN – HK2 năm học 2025–2026
+    doc_heading: THÔNG BÁO TRIỂN KHAI HƯỚNG DẪN VÀ THỰC HIỆN – HK2 năm học 2025–2026
     source_url: https://thanglong.edu.vn/vi/thong-bao/thong-bao-trien-khai-huong-dan-va-thuc-hien-khoa-luan-tot-nghiep-nganh-ngon-ngu-anh-hoc-ky-2-nam-hoc-2025-2026
     source_urls:
     - https://thanglong.edu.vn/vi/thong-bao/thong-bao-trien-khai-huong-dan-va-thuc-hien-khoa-luan-tot-nghiep-nganh-ngon-ngu-anh-hoc-ky-2-nam-hoc-2025-2026
@@ -8887,8 +8887,8 @@ docs:
     do_chac: da_duyet
     ly_do: tiêu đề THÔNG BÁO, không khớp loại nào
     tieu_de: THÔNG BÁO TRIỂN KHAI HƯỚNG DẪN VÀ THỰC HIỆN
-    title: THÔNG BÁO TRIỂN KHAI HƯỚNG DẪN VÀ THỰC HIỆN
-    doc_heading: THÔNG BÁO TRIỂN KHAI HƯỚNG DẪN VÀ THỰC HIỆN
+    title: THÔNG BÁO TRIỂN KHAI HƯỚNG DẪN VÀ THỰC HIỆN – HK1 nhóm 2 năm học 2024–2025
+    doc_heading: THÔNG BÁO TRIỂN KHAI HƯỚNG DẪN VÀ THỰC HIỆN – HK1 nhóm 2 năm học 2024–2025
     source_url: https://thanglong.edu.vn/vi/thong-bao/thong-bao-trien-khai-huong-dan-va-thuc-hien-khoa-luan-tot-nghiep-nganh-ngon-ngu-anh-hk1n2-nam-hoc-2024-2025
     source_urls:
     - https://thanglong.edu.vn/vi/thong-bao/thong-bao-trien-khai-huong-dan-va-thuc-hien-khoa-luan-tot-nghiep-nganh-ngon-ngu-anh-hk1n2-nam-hoc-2024-2025
@@ -9084,8 +9084,8 @@ docs:
     do_chac: da_duyet
     ly_do: tiêu đề THÔNG BÁO, không khớp loại nào
     tieu_de: THÔNG BÁO TRIỂN KHAI HƯỚNG DẪN VÀ THỰC HIỆN
-    title: THÔNG BÁO TRIỂN KHAI HƯỚNG DẪN VÀ THỰC HIỆN
-    doc_heading: THÔNG BÁO TRIỂN KHAI HƯỚNG DẪN VÀ THỰC HIỆN
+    title: THÔNG BÁO TRIỂN KHAI HƯỚNG DẪN VÀ THỰC HIỆN – HK1 năm học 2025–2026
+    doc_heading: THÔNG BÁO TRIỂN KHAI HƯỚNG DẪN VÀ THỰC HIỆN – HK1 năm học 2025–2026
     source_url: https://thanglong.edu.vn/vi/thong-bao/thong-bao-trien-khai-huong-dan-va-thuc-hien-khoa-luan-tot-nghiep-nganh-ngon-ngu-anh-hoc-ky-i-nam-hoc-2025-2026
     source_urls:
     - https://thanglong.edu.vn/vi/thong-bao/thong-bao-trien-khai-huong-dan-va-thuc-hien-khoa-luan-tot-nghiep-nganh-ngon-ngu-anh-hoc-ky-i-nam-hoc-2025-2026

@@ -139,8 +139,8 @@ def _footer_too_big(lines: list[str], i: int, j: int) -> bool:
     return nonblank > FOOTER_MAX_LINES or chars > FOOTER_MAX_CHARS
 
 
-def filter_document(text: str) -> FilterResult:
-    """Bỏ phần thủ tục của văn bản; xem docstring module."""
+def filter_document(text: str, exclude_pii: bool = False) -> FilterResult:
+    """Bỏ phần thủ tục của văn bản; xem docstring module. exclude_pii: bỏ cả vùng bảng danh sách cá nhân (nhãn excluded_pii, xem pii.py)."""
     lines = text.split("\n")
     offs, p = [], 0
     for l in lines:
@@ -156,6 +156,12 @@ def filter_document(text: str) -> FilterResult:
         if i not in drop and is_strict_boiler(l):
             drop[i] = "khung_hanh_chinh"
     heading, hidx = find_heading(lines)
+    if exclude_pii:
+        from .pii import pii_table_regions
+        for a, b in pii_table_regions(text):
+            for i in range(len(lines)):
+                if a <= offs[i] < b:
+                    drop[i] = "excluded_pii"
     for i in hidx:
         drop[i] = "tieu_de"
     for i, l in enumerate(lines):

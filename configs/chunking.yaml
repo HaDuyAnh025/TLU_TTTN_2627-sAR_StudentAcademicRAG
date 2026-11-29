@@ -28,6 +28,11 @@ table_vlm:
 garbage:
   enabled: true
   min_usable_ratio: 0.10
+# Dữ liệu cá nhân (src/rag/chunking/pii.py): loại vùng bảng danh sách cá nhân (header có "Họ và tên" + "Mã sinh viên"/MSV/"Cách thức liên hệ")
+# khỏi chunk (excluded_pii) và che email ngoài @thanglong.edu.vn bằng '*' cùng độ dài. Không đổi offset của các chunk khác.
+pii:
+  exclude_tables: true
+  mask_emails: true
 paths:
   clean_dir: data/interim/clean
   manifest: data/raw/manifest.jsonl

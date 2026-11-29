@@ -21,6 +21,7 @@ from .fixed import fixed_windows
 from .loader import Document, iter_documents
 from .metadata import Chunk, ChunkMeta, DocMeta, load_doc_metas
 from .parsers.base import Section
+from .pii import complement, pii_table_regions
 from .parsers.brochure import brochure_sections
 from .programs import Catalog, ProgLabel, find_programs, program_at
 from .parsers.dieu import DieuParser, has_dieu
@@ -39,7 +40,7 @@ RE_POINT = re.compile(r"^\s*([a-zđ])\)\s*\S")
 RE_NUMITEM = re.compile(r"^\s*\d+[.)]\s+\S")
 RE_BULLET = re.compile(r"^\s*[-•–+]\s+\S")
 STRUCTURED_TYPES = {"quy_che", "ctdt", "quy_trinh"}  # loại mà parser phải tìm được cấu trúc, nếu không -> fallback
-DROP_LABELS = ["khung_hanh_chinh", "tieu_de", "dau_de_quyet_dinh", "so_roi_rac", "noi_nhan_chu_ky"]
+DROP_LABELS = ["khung_hanh_chinh", "tieu_de", "dau_de_quyet_dinh", "so_roi_rac", "noi_nhan_chu_ky", "excluded_pii"]
 
 
 def load_aliases(path: Path) -> dict[str, str]:
@@ -109,7 +110,10 @@ class Chunker:
     def c1(self, doc: Document, dm: DocMeta) -> list[Chunk]:
         """Fixed-size 512/50, không breadcrumb, không lọc thủ tục."""
         out = []
-        for i, (s, e) in enumerate(fixed_windows(doc.text, self.max_t, self.cfg["fixed_overlap"])):
+        regions = pii_table_regions(doc.text) if (self.cfg.get("pii") or {}).get("exclude_tables") else []
+        pieces = complement(regions, len(doc.text)) if regions else [(0, len(doc.text))]  # cửa sổ không băng qua vùng bảng danh sách cá nhân
+        wins = [(a + s, a + e) for a, b in pieces for s, e in fixed_windows(doc.text[a:b], self.max_t, self.cfg["fixed_overlap"])]
+        for i, (s, e) in enumerate(wins):
             content = doc.text[s:e]
             out.append(Chunk(chunk_id=f"{doc.doc_id}::fx::{i + 1:04d}", config="c1", embed_text=content, content=content,
                              n_tokens=count_tokens(content), metadata=self._meta(doc, dm, s, e, content, chunk_index=i)))
@@ -141,7 +145,7 @@ class Chunker:
 
     def c2(self, doc: Document, dm: DocMeta) -> list[Chunk]:
         """Cấu trúc + breadcrumb + recursive dự phòng + gộp chunk nhỏ trong cùng đơn vị cha."""
-        fr = filter_document(doc.text)
+        fr = filter_document(doc.text, exclude_pii=bool((self.cfg.get("pii") or {}).get("exclude_tables")))
         if all(d.doc_id != doc.doc_id for d, _, _ in self.drop_rows[-1:]):
             self.drop_rows.append((doc, dm, fr))
         for w in fr.warnings:
@@ -510,7 +514,7 @@ def chunk_corpus(config: str = "all", only: set[str] | None = None, out_dir: Pat
         drop_garbage = bool(gcfg.get("enabled", False))
         min_usable = float(gcfg.get("min_usable_ratio", 0.10))
         garbage_rows: list[dict] = []
-        for doc in iter_documents(clean_dir, only, vlm_dir, with_plain=ablation, fixes_path=paths.get("table_vlm_fixes"), drop_garbage=drop_garbage):
+        for doc in iter_documents(clean_dir, only, vlm_dir, with_plain=ablation, fixes_path=paths.get("table_vlm_fixes"), drop_garbage=drop_garbage, mask_pii=bool((cfg.get("pii") or {}).get("mask_emails"))):
             dm = metas.get(doc.doc_id)
             if dm is None:
                 log.warning("%s: không có trong doc_meta, bỏ qua", doc.doc_id)
@@ -554,6 +558,9 @@ def chunk_corpus(config: str = "all", only: set[str] | None = None, out_dir: Pat
                     counts["c2_novlm"] = counts.get("c2_novlm", 0) + len(base)
         if chunker.drop_rows:
             top = write_drop_report(out_dir / "chunks" / "procedural_drop_report.csv", chunker.drop_rows)
+            for r in top:
+                if r.get("excluded_pii"):
+                    log.info("excluded_pii: %s loại %d ký tự (vùng bảng danh sách cá nhân)", r["doc_id"], r["excluded_pii"])
             for r in top[:10]:
                 log.info("tỉ lệ bỏ cao: %s %s %.2f%% (%d/%d ký tự)", r["doc_id"], r["doc_type"], r["pct_removed"], r["removed_total"], r["total_chars"])
         if garbage_rows:

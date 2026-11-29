@@ -93,9 +93,10 @@ def _trailing_header(text: str) -> tuple[str, bool] | None:
     return "", False
 
 
-def build_document(data: dict, drop_garbage: bool = False) -> Document:
+def build_document(data: dict, drop_garbage: bool = False, mask_pii: bool = False) -> Document:
     """Dựng Document từ nội dung JSON của clean/. Trang xếp theo `page` (None = ảnh đơn, coi là 1 trang).
 
+    mask_pii: che email ngoài @thanglong.edu.vn bằng '*' cùng độ dài (không đổi offset).
     drop_garbage: bỏ các trang rác (garbage.page_quality(...).is_garbage); số trang bị loại ghi ở `dropped_pages`.
 
     Bảng Markdown vắt qua 2 trang: nếu trang sau lặp lại dòng header (và dòng `|---|`) của bảng trang trước thì bỏ phần lặp,
@@ -107,12 +108,16 @@ def build_document(data: dict, drop_garbage: bool = False) -> Document:
     pos = 0
     carry: str | None = None  # header của bảng đang mở ở cuối trang trước
     dropped: list[int] = []
+    if mask_pii:
+        from .pii import mask_emails
     if drop_garbage:
         from .garbage import page_quality
     for idx, p in enumerate(pages):
         t = normalize_text(p["text"])
         if not t:
             continue
+        if mask_pii:
+            t = mask_emails(t)
         if drop_garbage and page_quality(t).is_garbage:
             dropped.append(p["page"] + 1 if p["page"] is not None else idx + 1)
             continue
@@ -192,7 +197,7 @@ def apply_table_vlm(data: dict, vlm: dict | None, fixes: dict | None = None) -> 
 
 
 def iter_documents(clean_dir: Path, only: set[str] | None = None, table_vlm_dir: Path | None = None, with_plain: bool = False,
-                   fixes_path: Path | None = None, drop_garbage: bool = False):
+                   fixes_path: Path | None = None, drop_garbage: bool = False, mask_pii: bool = False):
     """Duyệt các tài liệu trong clean/ theo thứ tự tên file; bỏ `_manifest.json` (và không đọc `*.sha256`).
 
     `table_vlm_dir` (khi use_table_vlm = true): dùng trang đọc lại bằng VLM thay cho trang tương ứng, trừ trang need_review.
@@ -208,8 +213,8 @@ def iter_documents(clean_dir: Path, only: set[str] | None = None, table_vlm_dir:
         plain = None
         if table_vlm_dir is not None and (table_vlm_dir / f"{did}.json").exists():
             if with_plain:  # bản không dùng VLM của cùng tài liệu (cho thí nghiệm ablation)
-                plain = build_document(data, drop_garbage)
+                plain = build_document(data, drop_garbage, mask_pii)
             data = apply_table_vlm(data, json.loads((table_vlm_dir / f"{did}.json").read_text(encoding="utf-8")), fixes.get(did))
-        doc = build_document(data, drop_garbage)
+        doc = build_document(data, drop_garbage, mask_pii)
         doc.plain = plain  # type: ignore[attr-defined]
         yield doc
