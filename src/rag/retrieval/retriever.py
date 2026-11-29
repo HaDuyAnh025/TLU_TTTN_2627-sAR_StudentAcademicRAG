@@ -13,6 +13,7 @@ from rag.embedding.settings import embedding_config
 from rag.retrieval import context as ctxmod
 from rag.retrieval.dense import QueryEmbedder, search_dense
 from rag.retrieval.filters import build_filters
+from rag.retrieval.time_anchor import boost as time_boost
 from rag.retrieval.fusion import dedup, fuse_with_rerank, rrf
 from rag.retrieval.query_parser import ParsedQuery, parse_query
 from rag.retrieval.reranker import get_reranker, sigmoid
@@ -111,6 +112,10 @@ class Retriever:
         t = time.perf_counter()
         if mode in ("hybrid", *RERANK_MODES):
             ranked = [{**by_id[pid], "rrf": s} for pid, s in rrf(lists, r["rrf_k"])]
+            tb = r.get("time_boost") or {}
+            if tb.get("enabled") and pq.time_anchors:  # boost (không lọc cứng): nhân điểm RRF của chunk có tiêu đề/ngày văn bản khớp mốc thời gian
+                ranked, n_boost = time_boost(ranked, pq.time_anchors, float(tb.get("factor", 1.2)))
+                res.filters["time_boost"] = {"factor": tb.get("factor", 1.2), "n_chunks": n_boost, "anchors": pq.time_anchors}
             key = "rrf"
             res.candidates["rrf"] = [_row(i, c, "rrf") for i, c in enumerate(ranked, 1)]
         else:

@@ -32,13 +32,15 @@ multi_version: llm_decide
 #   v5_json_quote = gọi riêng, structured output strict {tra_loi_duoc, trich_dan, khac_theo_khoa}; trich_dan phải là chuỗi con nguyên văn của đoạn
 #                   (NFC + gộp khoảng trắng) nếu không -> refuse "quote_not_in_context". false -> refuse not_in_context; true+khác khóa -> hỏi lại;
 #                   true+giống nhau -> sinh câu trả lời bình thường (prompt_version). JSON lỗi/thiếu trường -> hỏi lại (không đoán)
-version_decision: v4_text
+version_decision: v5_json_quote   # CHỐT (xem lý do bên dưới); v4_text giữ làm mốc
 version_decision_max_tokens: 120   # chỉ dùng cho v5_json_quote
 # Cách so khớp trich_dan với đoạn (chỉ v5_json_quote):
 #   exact = (mặc định, giữ v5 cũ) chuỗi con nguyên văn sau NFC + gộp khoảng trắng
 #   fuzzy = NFC + lowercase + bỏ dấu câu, rapidfuzz partial_ratio >= quote_fuzzy_threshold với ít nhất 1 chunk; mọi số trong trích dẫn phải có trong chunk khớp nhất
 # Ngưỡng đặt TRƯỚC, không chỉnh theo smoke/dev.
-version_decision_quote_match: exact
+# LÝ DO CHỐT v5_json_quote + fuzzy: e2e dev (run 20261129-135138_e2e) KHÔNG phân biệt được 3 chế độ (chỉ 3 câu đi qua bước quyết định, khác biệt nằm trong nhiễu sinh);
+# chọn theo đảm bảo TẤT ĐỊNH chống bịa ở bước quyết định (trích dẫn phải có trong chunk, số trong trích dẫn phải có trong chunk).
+version_decision_quote_match: fuzzy   # CHỐT; exact giữ làm mốc
 quote_fuzzy_threshold: 90
 
 # Hậu kiểm: số lần sinh lại tối đa khi trích dẫn hoặc số liệu không đạt

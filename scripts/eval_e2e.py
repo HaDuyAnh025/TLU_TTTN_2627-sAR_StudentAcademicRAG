@@ -130,6 +130,10 @@ def run(qs: list[dict], base: dict, meta: dict, out_dir: Path, modes: list[str] 
     meta.update({"run": out_dir.name, "retrieval": base["retrieval"], "refusal": base["refusal"], "model": base["model"], "prompt_version": pv,
                  "prompt_sha": P.prompt_sha256(pv), "fuzzy_threshold": base.get("quote_fuzzy_threshold", 90), "judge_sha": E.judge_sha256(),
                  "cost_answer": cost_answer, "cost_judge": judge.cost()})
+    meta["notes_md"] = ["## Quyết định chốt chế độ quyết định đa phiên bản", "",
+                        "Chốt `v5_json_quote` + `quote_match: fuzzy` làm mặc định (llm.yaml). Lý do: e2e dev không phân biệt 3 chế độ (chỉ 3 câu đi qua bước quyết định, "
+                        "khác biệt nằm trong nhiễu sinh); chọn theo đảm bảo tất định chống bịa ở bước quyết định.",
+                        f"Cổng từ chối của run này: {base['refusal']}", ""]
     (out_dir / "summary.md").write_text(E.summary_md(meta, S, per_q), encoding="utf-8")
     (out_dir / "config.json").write_text(json.dumps({"meta": meta, "llm_cfg": {k: (str(v) if isinstance(v, Path) else v) for k, v in base.items()},
                                                      "summary": S, "judge_calls": judge.calls}, ensure_ascii=False, indent=1, default=str), encoding="utf-8")

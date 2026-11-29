@@ -11,3 +11,6 @@ reranker: {model: BAAI/bge-reranker-v2-m3, max_length: 512, batch_size: 16, back
 fusion_w: 0.7
 struct_bonus: 0.003   # cộng cho MỖI thuộc tính (học kỳ/năm học/mã HP/khóa) có trong câu hỏi và có trong tiêu đề tài liệu
 hf_cache_dir: data/cache/hf
+# Boost RRF theo mốc thời gian trong câu hỏi (năm học, học kỳ + nhóm, tháng/năm, ngày) cho chunk có tiêu đề/ngày văn bản khớp. KHÔNG lọc cứng.
+# factor đặt TRƯỚC (không dò). enabled chỉ bật khi dev R@budget tăng và không câu nào giảm (thử nghiệm B).
+time_boost: {enabled: false, factor: 1.2}   # THỬ NGHIỆM B (dev c2/hybrid): R@budget 0.7604 -> 0.7512, q0081 giảm 1.0 -> 0 => KHÔNG giữ

@@ -5,6 +5,7 @@ import re
 from dataclasses import dataclass, field
 
 from rag.retrieval import normalize as N
+from rag.retrieval import time_anchor as TA
 
 BAC_RULES = [  # (bậc, regex trên văn bản đã NFC + lower); thứ tự = ưu tiên
     ("sau_dai_hoc", re.compile(r"thạc\s*sĩ|cao\s*học|tiến\s*sĩ|nghiên\s*cứu\s*sinh|sau\s*đại\s*học|(?<!\w)ncs(?!\w)")),
@@ -23,6 +24,7 @@ class ParsedQuery:
     nam_hoc: str | None = None            # 2025_2026
     ma_hoc_phan: list[str] = field(default_factory=list)
     flags: dict = field(default_factory=dict)  # nguồn của khóa/bậc: "query" | "ctx"
+    time_anchors: dict = field(default_factory=dict)  # mốc thời gian (năm học, học kỳ, nhóm, tháng/năm, ngày) để boost RRF; xem time_anchor.py
     bac_filter: list[str] = field(default_factory=list)  # bậc dùng để lọc: từ chữ trong câu hỏi -> [bậc, "dai_hoc"] (nới); từ user_ctx -> [bậc] (chặt); rỗng = mặc định
 
     @property
@@ -72,4 +74,4 @@ def parse_query(text: str, user_ctx: dict | None = None) -> ParsedQuery:
     nh = N.find_nam_hoc(text)
     return ParsedQuery(text=text, khoa=khoa, bac_dao_tao=bac, hoc_ky=hk[0] if hk else None,
                        nam_hoc=f"{nh[0][0]}_{nh[0][1]}" if nh else None,
-                       ma_hoc_phan=list(dict.fromkeys(MA_HP_RE.findall(text))), flags=flags, bac_filter=bac_filter)
+                       ma_hoc_phan=list(dict.fromkeys(MA_HP_RE.findall(text))), flags=flags, bac_filter=bac_filter, time_anchors=TA.extract(text))

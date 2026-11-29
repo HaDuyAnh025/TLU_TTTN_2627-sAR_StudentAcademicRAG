@@ -634,9 +634,9 @@ def pipe5(llm, **over):
 ANS5 = "HÀNH VI: TRẢ_LỜI" + chr(10) + "- Tối đa 25 tín chỉ [1]." + chr(10)*2 + "Nguồn:" + chr(10) + "[1] QUYẾT ĐỊNH Ban hành Quy chế đào tạo, trang 1-2"
 
 
-def test_v5_default_config_keeps_v4_text_as_baseline():
+def test_v5_fuzzy_is_default_and_v4_text_kept_as_baseline():
     from rag.generation.llm import llm_config
-    assert llm_config()["version_decision"] == "v4_text"
+    assert llm_config()["version_decision"] == "v5_json_quote" and llm_config()["version_decision_quote_match"] == "fuzzy"
 
 
 def test_v5_schema_is_strict_three_fields_in_order():
@@ -731,7 +731,7 @@ def test_v5_pipeline_fuzzy_mode_accepts_light_paraphrase_and_logs_score():
 def test_quote_match_defaults_in_config():
     from rag.generation.llm import llm_config
     c = llm_config()
-    assert c["version_decision_quote_match"] == "exact" and c["quote_fuzzy_threshold"] == 90
+    assert c["version_decision_quote_match"] == "fuzzy" and c["quote_fuzzy_threshold"] == 90
 
 
 def test_gate_dense_or_bm25_below_threshold_refuses():
