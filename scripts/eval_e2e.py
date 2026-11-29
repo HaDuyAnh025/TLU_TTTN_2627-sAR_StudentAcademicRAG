@@ -2,6 +2,7 @@
 
     python scripts/eval_e2e.py          # kiểm cổng (DEV_FROZEN, FROZEN/index) + ước tính chi phí, KHÔNG gọi LLM
     python scripts/eval_e2e.py --yes    # chạy thật -> data/eval/runs/<ts>_e2e/{summary.md, per_question.jsonl, config.json}
+    python scripts/eval_e2e.py --rescore data/eval/runs/<ts>_e2e   # tính lại chỉ số theo questions.jsonl hiện tại -> summary_rescored.md (không gọi LLM trả lời)
 
 Chỉ đọc data/eval/questions.jsonl. Chạy trên DEV; không chỉnh tham số trên TEST.
 """
@@ -84,7 +85,7 @@ def dry_run(qs: list[dict], base: dict, meta: dict) -> float:
     return total
 
 
-def run(qs: list[dict], base: dict, meta: dict, out_dir: Path) -> None:
+def run(qs: list[dict], base: dict, meta: dict, out_dir: Path, modes: list[str] | None = None) -> None:
     ix = ChunkIndex.load(CHUNKS / "c2_chunks.jsonl")
     llm = OpenAILLM(base)
     judge = E.Judge(llm._get_client, ROOT / "data" / "processed" / "llm_usage.jsonl")
@@ -92,21 +93,23 @@ def run(qs: list[dict], base: dict, meta: dict, out_dir: Path) -> None:
     print("[warm-up]", first.warmup())
     retr = first.retriever
     out_dir.mkdir(parents=True, exist_ok=True)
-    per_q: dict[str, list[dict]] = {m: [] for m in E.MODES}
+    per_q: dict[str, list[dict]] = {m: [] for m in (modes or E.MODES)}
     cost_answer = 0.0
     fout = (out_dir / "per_question.jsonl").open("w", encoding="utf-8")
-    for mode, over in E.MODES.items():
+    for mode in (modes or list(E.MODES)):
+        over = E.MODES[mode]
         pipe = build_pipeline(base, over, retriever=retr, llm=llm)
         for i, q in enumerate(qs, 1):
             pipe._last.clear()
             r = pipe.answer(q["question"], q.get("user_ctx"))
             exp, act = E.expected_behavior(q), E.actual_behavior(r.behavior)
             pl = pipe._last.get("pl")
-            items = pl.res.context.get("items", []) if pl is not None else []
+            items = E.cited_items(pl)
             rec = {"id": q["id"], "mode": mode, "question": q["question"], "user_ctx": q.get("user_ctx"), "expected": exp, "actual": act, "behavior": r.behavior,
                    "reason": r.reason, "answer": r.answer, "timings": r.timings, "usage": r.usage, "number_recall": None, "citation_hit": None,
                    "citation_coverage": None, "judge": None, "version_decision": r.checks.get("version_decision"),
-                   "regenerations": r.checks.get("regenerations"), "retrieval": {k: (r.retrieval or {}).get(k) for k in ("max_dense_cosine", "max_bm25", "bac_source")}}
+                   "regenerations": r.checks.get("regenerations"), "retrieval": {k: (r.retrieval or {}).get(k) for k in ("max_dense_cosine", "max_bm25", "bac_source")},
+                   "gold": q.get("answer_ref", ""), "spans": E.span_key(q), "ctx": E.compact_ctx(items)}   # để --rescore biết đáp án/span lúc chạy và khỏi truy hồi lại
             if act == "answer":
                 cov = r.checks.get("citation_coverage")
                 rec["citation_coverage"] = cov.get("coverage") if isinstance(cov, dict) else cov
@@ -133,14 +136,81 @@ def run(qs: list[dict], base: dict, meta: dict, out_dir: Path) -> None:
     print(f"\nXong. {out_dir}\n  trả lời {cost_answer:.4f} USD + judge {judge.cost():.4f} USD")
 
 
+def rescore_run(run_dir: Path, use_judge: bool = True) -> Path:
+    """Tính lại mọi chỉ số của một run đã lưu theo questions.jsonl hiện tại, KHÔNG gọi LLM trả lời; judge chỉ cho câu đổi đáp án vàng."""
+    run_dir = Path(run_dir)
+    recs = [json.loads(l) for l in (run_dir / "per_question.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
+    cfg = json.loads((run_dir / "config.json").read_text(encoding="utf-8"))
+    meta = cfg["meta"]
+    qpath = ROOT / "data" / "eval" / "questions.jsonl"
+    rows = T.load_questions(qpath)
+    ecfg = load_config("embedding")
+    check_index_gate(CHUNKS / "FROZEN.md", ROOT / ecfg["usage_log"], CHUNKS, files=["c1_chunks.jsonl", "c2_chunks.jsonl", "c3_chunks.jsonl", "c2_novlm_chunks.jsonl"])
+    base_rows = E.find_baseline(qpath.parent, meta["questions_sha"])
+    baseline = "tìm thấy bản khớp sha (so đúng với lúc chạy)" if base_rows is not None else "KHÔNG tìm thấy bản khớp sha"
+    ix = ChunkIndex.load(CHUNKS / "c2_chunks.jsonl")
+    base = llm_config()
+    state: dict = {"pipe": None, "judge": None, "llm": None, "ctx": {}}
+
+    def ctx_fn(rec: dict):
+        if rec.get("ctx") is not None:
+            return rec["ctx"], False
+        if rec["id"] not in state["ctx"]:
+            if state["pipe"] is None:
+                state["pipe"] = build_pipeline(base, E.MODES["v4_text"])
+            pl = state["pipe"].plan(rec["question"], rec.get("user_ctx"))   # chỉ truy hồi + cổng, không gọi LLM
+            state["ctx"][rec["id"]] = E.cited_items(pl)
+        return state["ctx"][rec["id"]], True
+
+    def judge_fn(question: str, gold: str, answer: str) -> dict:
+        if state["judge"] is None:
+            state["llm"] = OpenAILLM(base)
+            state["judge"] = E.Judge(state["llm"]._get_client, ROOT / "data" / "processed" / "llm_usage.jsonl")
+        if state["judge"].cost() > MAX_COST_USD:
+            raise RuntimeError(f"judge vượt {MAX_COST_USD} USD")
+        return state["judge"].score(question, gold, answer)
+
+    out, N = E.rescore(recs, rows, base_rows, ctx_fn, judge_fn, ix, use_judge=use_judge)
+    jd = state["judge"]
+    jcalls, jcost = (jd.calls, jd.cost()) if jd else (0, 0.0)
+    modes = [m for m in E.MODES if any(r["mode"] == m for r in out)]
+    per_q = {m: [r for r in out if r["mode"] == m] for m in modes}
+    S = {m: E.summarize_mode(per_q[m]) for m in modes}
+    fp = T.split_fingerprint(rows, "dev")
+    m2 = {**meta, "run": run_dir.name + " (tính lại)", "dev": {"n": fp["n"], "sha256": fp["sha256"]}, "questions_sha": sha256_file(qpath),
+          "cost_judge": meta.get("cost_judge", 0) + jcost}
+    md = E.summary_md(m2, S, per_q).replace("(khớp DEV_FROZEN.md)", "(dev hiện tại, có thể khác DEV_FROZEN.md)").split(chr(10))
+    md = md[:2] + E.rescore_notes_md(N, jcalls, jcost, run_dir.name, baseline) + md[2:]
+    (run_dir / "summary_rescored.md").write_text(chr(10).join(md), encoding="utf-8")
+    with (run_dir / "per_question_rescored.jsonl").open("w", encoding="utf-8") as f:
+        for r in out:
+            f.write(json.dumps(r, ensure_ascii=False, default=str) + "\n")
+    print(f"Đã ghi {run_dir / 'summary_rescored.md'}: giữ {len(out) // max(1, len(modes))} câu x {len(modes)} chế độ; bỏ {len(N['dropped'])}; "
+          f"citation tính lại {len(N['citation_recomputed'])}; judge chấm lại {jcalls} lần ({jcost:.4f} USD)")
+    return run_dir / "summary_rescored.md"
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--yes", action="store_true", help="gọi API thật (mặc định chỉ dry-run)")
+    ap.add_argument("--rescore", metavar="RUN_DIR", help="tính lại chỉ số của run đã lưu theo questions.jsonl hiện tại (không gọi LLM trả lời)")
+    ap.add_argument("--modes", help="chỉ chạy các chế độ này, vd v5_fuzzy (mặc định cả 3)")
+    ap.add_argument("--gate", choices=["or", "dense"], help="or = dense<min_dense_cosine HOẶC bm25<min_bm25; dense = chỉ dense (min_bm25=null). Mặc định theo llm.yaml")
+    ap.add_argument("--tag", default="e2e", help="hậu tố tên thư mục run")
+    ap.add_argument("--no-judge", action="store_true", help="với --rescore: không chấm lại judge (giữ điểm cũ)")
     a = ap.parse_args()
+    if a.rescore:
+        rescore_run(Path(a.rescore), use_judge=not a.no_judge)
+        return
     rows, meta = gates()
     qs = E.dev_questions(rows)
     print(f"Cổng đạt: DEV_FROZEN khớp ({meta['dev']['n']} câu, sha {meta['dev']['sha256'][:12]}…); FROZEN.md khớp index + file chunk + docs/frozen/FROZEN_2026-11-29d.md")
     base = llm_config()
+    if a.gate == "dense":
+        base["refusal"] = {**base["refusal"], "min_bm25": None}
+    modes = a.modes.split(",") if a.modes else None
+    if modes and not set(modes) <= set(E.MODES):
+        raise SystemExit(f"--modes phải thuộc {list(E.MODES)}")
     if base["retrieval"] != {"config": "c2", "mode": "hybrid"}:
         raise SystemExit(f"Dừng: cấu hình retrieval {base['retrieval']} khác chốt c2 + hybrid")
     est = dry_run(qs, base, meta)
@@ -149,7 +219,7 @@ def main() -> None:
     if not a.yes:
         print("Chưa gọi LLM. Thêm --yes để chạy thật.")
         return
-    run(qs, base, meta, ROOT / "data" / "eval" / "runs" / (time.strftime("%Y%m%d-%H%M%S") + "_e2e"))
+    run(qs, base, meta, ROOT / "data" / "eval" / "runs" / (time.strftime("%Y%m%d-%H%M%S") + "_" + a.tag), modes)
 
 
 if __name__ == "__main__":

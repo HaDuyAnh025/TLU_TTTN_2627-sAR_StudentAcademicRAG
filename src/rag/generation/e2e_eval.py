@@ -188,6 +188,15 @@ def summarize_mode(recs: list[dict]) -> dict:
             "cost_usd": sum((r["usage"].get("cost_usd") or 0) for r in recs)}
 
 
+def cited_items(pl) -> list[dict]:
+    """Mục context đúng thứ tự đánh số [1..n] trong prompt: khi pipeline chỉ giữ văn bản điểm cao nhất (restricted_to_top_doc) thì lọc như pipeline."""
+    if pl is None:
+        return []
+    items = list(pl.res.context.get("items", []))
+    top = (pl.checks.get("versions") or {}).get("restricted_to_top_doc")
+    return [it for it in items if it["citation"]["doc_id"] == top] if top else items
+
+
 def snip(s: str, n: int = 200) -> str:
     s = " ".join((s or "").split())
     return s if len(s) <= n else s[: n - 1] + "…"
@@ -206,6 +215,7 @@ def summary_md(meta: dict, S: dict[str, dict], per_q: dict[str, list[dict]]) -> 
          f"v4_text | v5 exact | v5 fuzzy (ngưỡng {meta['fuzzy_threshold']}, có chốt numbers_ok)",
          f"- Judge: {JUDGE_MODEL}, thang 0/1/2, prompt cố định sha256 `{meta['judge_sha'][:16]}…`",
          f"- Chi phí trả lời {meta['cost_answer']:.4f} USD + judge {meta['cost_judge']:.4f} USD = **{meta['cost_answer'] + meta['cost_judge']:.4f} USD**", ""]
+    L += meta.get("notes_md", [])
     names = list(S)
     L += ["## 1. Hành vi", "", "| chế độ | accuracy | refuse_correct | refuse_wrong (answer bị từ chối) | answer bị hỏi lại | lý do không trả lời |", "|---|---|---|---|---|---|"]
     for n in names:
@@ -238,3 +248,112 @@ def summary_md(meta: dict, S: dict[str, dict], per_q: dict[str, list[dict]]) -> 
             L.append(f"| {r['id']} | {snip(r['question'], 90).replace('|', '/')} | {r['expected']} → {r['actual']} ({r['reason'] or '-'}) | {j} | {snip(r['answer']).replace('|', '/').replace(chr(10), ' ')} |")
         L.append("")
     return "\n".join(L)
+
+
+# ------------------------------------------------------------------ tính lại (rescore) từ run đã lưu, không gọi API (trừ judge cho câu đổi đáp án vàng)
+def norm_ws(s: str) -> str:
+    return " ".join((s or "").split())
+
+
+def span_key(q: dict) -> list[tuple]:
+    return [(e["doc_id"], e["char_start"], e["char_end"]) for e in q.get("expected") or []]
+
+
+def compact_ctx(items: list[dict]) -> list[dict]:
+    """Phần của mục context cần để tính lại citation_hit (id, parent, truncated, text); lưu vào per_question để rescore khỏi truy hồi lại."""
+    return [{"id": it.get("id"), "parent": bool(it.get("parent")), "truncated": bool(it.get("truncated")), "text": it.get("text") or ""} for it in items]
+
+
+def find_baseline(eval_dir: Path, questions_sha: str) -> list[dict] | None:
+    """Bản questions.jsonl (hiện tại hoặc .bak) có sha256 = sha lúc chạy run; không có thì None."""
+    from rag.evaluation.retrieval_eval import sha256_file
+    for p in sorted(Path(eval_dir).glob("questions.jsonl*")):
+        if p.is_file() and sha256_file(p) == questions_sha:
+            return T.load_questions(p)
+    return None
+
+
+def rescore(recs: list[dict], cur_rows: list[dict], base_rows: list[dict] | None, ctx_fn, judge_fn, ix, thr: float = 0.5, use_judge: bool = True) -> tuple[list[dict], dict]:
+    """Tính lại chỉ số của các bản ghi per_question theo questions.jsonl HIỆN TẠI.
+
+    - câu không còn trong dev (bị Loại, đổi split, không còn accepted/edited) -> bỏ;
+    - span đổi -> tính lại citation_hit (ctx_fn(rec) -> (mục context, có_dựng_lại); ưu tiên rec['ctx'] đã lưu);
+    - đáp án vàng đổi -> tính lại number_recall và chấm lại judge (judge_fn(question, gold, answer));
+    - hành vi mong đợi đổi -> cập nhật ma trận nhầm lẫn.
+    Span/đáp án vàng LÚC CHẠY lấy từ rec['gold'/'spans'] (run mới) hoặc từ base_rows (bản questions.jsonl có sha khớp lúc chạy);
+    không biết thì tính lại citation, giữ judge cũ và ghi vào notes['khong_ro_ban_cu']."""
+    cur = {r["id"]: r for r in cur_rows}
+    dev_ids = {r["id"] for r in cur_rows if r["review"]["status"] in T.SCORED and r.get("split") == "dev"}
+    base = {r["id"]: r for r in base_rows} if base_rows else {}
+    N: dict = {"dropped": {}, "question_changed": [], "span_changed": [], "gold_changed": [], "behavior_changed": [], "khong_ro_ban_cu": [],
+               "citation_recomputed": [], "rejudged": [], "judge_kept_unknown": [], "ctx_rebuilt": [], "judge_failed": []}
+    out: list[dict] = []
+    seen: set[str] = set()
+    for rec in recs:
+        qid = rec["id"]
+        q = cur.get(qid)
+        if qid not in dev_ids:
+            N["dropped"][qid] = "không còn trong dev" + (f" (status={q['review']['status']}, split={q.get('split') or '-'})" if q else " (không còn trong questions.jsonl)")
+            continue
+        b = base.get(qid)
+        gold0 = rec["gold"] if "gold" in rec else (b.get("answer_ref") if b else None)
+        spans0 = [tuple(x) for x in rec["spans"]] if "spans" in rec else (span_key(b) if b else None)
+        beh0 = rec["expected"]
+        r = dict(rec)
+        exp, act = expected_behavior(q), rec["actual"]
+        r["expected"] = exp
+        span_changed = None if spans0 is None else spans0 != span_key(q)
+        gold_changed = None if gold0 is None else norm_ws(gold0) != norm_ws(q.get("answer_ref", ""))
+        if qid not in seen:
+            if norm_ws(q["question"]) != norm_ws(rec["question"]):
+                N["question_changed"].append(qid)
+            if exp != beh0:
+                N["behavior_changed"].append(qid)
+            if span_changed is None or gold_changed is None:
+                N["khong_ro_ban_cu"].append(qid)
+            if span_changed:
+                N["span_changed"].append(qid)
+            if gold_changed:
+                N["gold_changed"].append(qid)
+        if exp == "answer" and act == "answer":
+            r["number_recall"] = number_recall(q.get("answer_ref", ""), rec["answer"])
+            if span_changed is not False or rec.get("citation_hit") is None:
+                items, rebuilt = ctx_fn(rec)
+                r["citation_hit"] = citation_hit(rec["answer"], items, q.get("expected") or [], ix, thr)
+                N["citation_recomputed"].append((qid, rec["mode"]))
+                if rebuilt:
+                    N["ctx_rebuilt"].append((qid, rec["mode"]))
+            if (gold_changed is True or rec.get("judge") is None) and use_judge:
+                try:
+                    r["judge"] = judge_fn(q["question"], q.get("answer_ref", ""), rec["answer"])
+                    N["rejudged"].append((qid, rec["mode"]))
+                except Exception as e:  # noqa: BLE001
+                    N["judge_failed"].append((qid, rec["mode"], str(e)[:80]))
+            elif gold_changed is None and rec.get("judge") is not None:
+                N["judge_kept_unknown"].append((qid, rec["mode"]))
+        else:
+            r["number_recall"] = r["citation_hit"] = r["judge"] = None
+        out.append(r)
+        seen.add(qid)
+    N["new_dev_not_in_run"] = sorted(dev_ids - {r["id"] for r in recs})
+    return out, N
+
+
+def rescore_notes_md(N: dict, judge_calls: int, judge_cost: float, src: str, baseline: str) -> list[str]:
+    L = ["## 0. Tính lại (rescore) từ run đã lưu, không gọi lại LLM trả lời", "",
+         f"- Run gốc: `{src}`; questions.jsonl lúc chạy: {baseline}.",
+         f"- Bỏ {len(N['dropped'])} câu không còn trong dev: " + (", ".join(f"{k} [{v}]" for k, v in sorted(N['dropped'].items())) or "không có"),
+         f"- Span đổi → tính lại citation_hit: {len(N['span_changed'])} câu ({', '.join(N['span_changed']) or '-'}); số lần tính lại citation (câu × chế độ): {len(N['citation_recomputed'])}",
+         f"- Đáp án vàng đổi → tính lại number_recall + judge: {len(N['gold_changed'])} câu ({', '.join(N['gold_changed']) or '-'})",
+         f"- **Judge chấm lại: {judge_calls} lần gọi, chi phí {judge_cost:.4f} USD**; lỗi judge: {len(N['judge_failed'])}",
+         f"- Hành vi mong đợi đổi: {', '.join(N['behavior_changed']) or '-'}",
+         f"- Câu hỏi đổi so với lúc chạy (câu trả lời là của câu hỏi cũ, nên xem lại): {', '.join(N['question_changed']) or '-'}",
+         f"- Câu dev chưa có trong run (không chấm được): {', '.join(N['new_dev_not_in_run']) or '-'}"]
+    if N["ctx_rebuilt"]:
+        L.append(f"- Run này không lưu context: citation_hit của {len(N['ctx_rebuilt'])} (câu × chế độ) tính trên context dựng lại từ truy hồi c2/hybrid hiện tại "
+                 "(cùng index, không gọi LLM) nên là xấp xỉ.")
+    if N["khong_ro_ban_cu"]:
+        L.append(f"- Không biết span/đáp án vàng lúc chạy (không có bản questions.jsonl khớp sha): {', '.join(N['khong_ro_ban_cu'])}; "
+                 "với các câu này citation được tính lại và judge cũ được giữ nguyên.")
+    L += ["", "Latency, token, chi phí trả lời lấy nguyên từ run gốc (chỉ gồm các câu còn lại).", ""]
+    return L
