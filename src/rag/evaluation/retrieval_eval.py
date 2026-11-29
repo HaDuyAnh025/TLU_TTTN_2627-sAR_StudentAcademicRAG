@@ -1,9 +1,9 @@
 """Bộ chấm retrieval theo SPAN đáp án (không theo chunk_id) => so sánh được C1/C2/C3.
 
 Quy ước chấm (ghi lại trong summary.md của mỗi lần chạy):
-  - Chunk "phủ" span khi cùng doc_id và (ký tự giao nhau) / (độ dài span) >= `cover_thr` (mặc định 0.5). Chunk bảng dùng vùng ký tự của các dòng gốc.
-  - Recall@k = tỉ lệ span của câu có chunk phủ nằm trong top-k (hạng cuối của chế độ, sau khử trùng lặp).
-  - MRR = 1 / hạng của chunk đầu tiên phủ MỘT span bất kỳ của câu (0 nếu không có trong danh sách xếp hạng).
+  - Span trúng khi HỢP các chunk (cùng doc_id) phủ >= `cover_thr` (mặc định 0.5) ký tự của span; không cần một chunk đơn phủ đủ (docs/eval_metrics.md).
+  - Recall@k = span có hạng đạt <= k (hợp top-k); `expected_match: "any"` thì 1 nếu bất kỳ span nào đạt, còn lại là tỉ lệ span đạt.
+  - MRR = 1 / hạng của chunk đầu tiên mà cộng dồn tới đó độ phủ đạt ngưỡng (any: span đầu tiên đạt; còn lại: khi mọi span đã đạt).
   - Recall@budget = tỉ lệ span được phủ >= cover_thr bởi HỢP các mục context đã ghép theo context_budget_tokens (cố định cho mọi cấu hình).
     C3: mục = parent. Mục bị cắt theo token được ước lượng vùng phủ theo tỉ lệ độ dài chữ còn lại.
   - c2_novlm: tọa độ ký tự của chunk KHÔNG khớp văn bản tài liệu (bản không VLM có văn bản khác) => chấm theo VĂN BẢN:
