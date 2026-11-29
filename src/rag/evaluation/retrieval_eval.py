@@ -367,7 +367,7 @@ def summary_md(run: dict, summ: list[dict], lat: list[dict], extra: dict) -> str
          "- Quy ước chấm: xem docstring `rag/evaluation/retrieval_eval.py` (phủ span >= ngưỡng; Recall@budget = hợp context ghép theo ngân sách token; c2_novlm chấm theo văn bản).",
          "- **Không chỉnh tham số trên tập test.** " + ("Run này trên DEV." if run["split"] == "dev" else "Run này trên TEST (báo cáo cuối)."), ""]
     allr = [r for r in summ if r["kind"] == "all"]
-    L += ["## Tổng thể theo cấu hình × chế độ", ""] + md_table(allr, ["label", "mode", "n", "recall@1", "recall@3", "recall@5", "mrr", "recall@budget", "latency_p50_s", "latency_p95_s"]) + [""]
+    L += ["## Tổng thể theo cấu hình × chế độ", ""] + md_table(allr, ["label", "mode", "n", "recall@1", "recall@3", "recall@5", "recall@10", "mrr", "recall@budget", "latency_p50_s", "latency_p95_s"]) + [""]
     for metric in ("recall@5", "mrr", "recall@budget"):
         for kind in ("doc_type", "type"):
             sub = [r for r in summ if r["kind"] == kind]
@@ -382,7 +382,7 @@ def summary_md(run: dict, summ: list[dict], lat: list[dict], extra: dict) -> str
             L += [f"## {metric} theo {kind}", ""] + md_table(rows, ["cfg"] + groups, ["cấu hình / chế độ"] + groups) + [""]
     tags = [r for r in summ if r["kind"] == "tag"]
     if tags:
-        L += ["## Nhóm đặc biệt (ablation VLM, phụ thuộc khóa)", ""] + md_table(tags, ["label", "mode", "group", "n", "recall@1", "recall@5", "mrr", "recall@budget"]) + [""]
+        L += ["## Nhóm đặc biệt (ablation VLM, phụ thuộc khóa)", ""] + md_table(tags, ["label", "mode", "group", "n", "recall@1", "recall@5", "recall@10", "mrr", "recall@budget"]) + [""]
     L += ["## Độ trễ retrieve và rerank riêng (giây)", "",
           "retrieve = dense + sparse + fusion (không gồm embed câu hỏi, rerank, ghép context); rerank = chấm lại n_rerank ứng viên. Chỉ câu có đáp án, theo từng (cấu hình, chế độ).", ""]
     L += md_table(allr, ["label", "mode", "n", "retrieve_p50_s", "retrieve_p95_s", "rerank_p50_s", "rerank_p95_s", "latency_p50_s", "latency_p95_s"],
