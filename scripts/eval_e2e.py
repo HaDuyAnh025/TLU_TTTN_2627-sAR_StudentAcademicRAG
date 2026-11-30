@@ -135,6 +135,8 @@ def run(qs: list[dict], base: dict, meta: dict, out_dir: Path, modes: list[str] 
     meta.update({"run": out_dir.name, "retrieval": base["retrieval"], "refusal": base["refusal"], "model": base["model"], "prompt_version": pv,
                  "prompt_sha": P.prompt_sha256(pv), "fuzzy_threshold": base.get("quote_fuzzy_threshold", 90), "judge_sha": E.judge_sha256(),
                  "cost_answer": cost_answer, "cost_judge": judge.cost()})
+    if group_map is not None:
+        meta["dev"] = meta["test"]   # tiêu đề summary hiển thị tập đang chấm
     meta["notes_md"] = ["## Quyết định chốt chế độ quyết định đa phiên bản", "",
                         "Chốt `v5_json_quote` + `quote_match: fuzzy` làm mặc định (llm.yaml). Lý do: e2e dev không phân biệt 3 chế độ (chỉ 3 câu đi qua bước quyết định, "
                         "khác biệt nằm trong nhiễu sinh); chọn theo đảm bảo tất định chống bịa ở bước quyết định.",
@@ -247,7 +249,33 @@ def test_gates() -> tuple[list[dict], dict]:
     if bad:
         raise SystemExit("Dừng: cấu hình không khớp docs/eval_plan_final.md:" + chr(10) + "  " + (chr(10) + "  ").join(bad))
     plan_commit = subprocess.run(["git", "log", "-1", "--format=%h", "--", plan], cwd=ROOT, capture_output=True, text=True).stdout.strip()
-    return rows, {"dev": dev, "test": cur, "frozen_md_sha": fz_sha, "questions_sha": sha256_file(qpath), "plan_commit": plan_commit, "split": "test"}
+    return rows, {"dev": dev, "test": {k: cur[k] for k in ("n", "sha256", "ids")}, "frozen_md_sha": fz_sha, "questions_sha": sha256_file(qpath), "plan_commit": plan_commit, "split": "test"}
+
+
+def rebuild_test(run_dir: Path) -> None:
+    """Dựng lại báo cáo từ per_question.jsonl đã lưu (KHÔNG gọi API): dùng khi bước ghi summary/config lỗi sau khi chạy xong."""
+    recs = [json.loads(l) for l in (run_dir / "per_question.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
+    rows, meta = test_gates()
+    qs = {r["id"]: r for r in rows}
+    group_map = {i: E.group_of(qs[i]) for i in {r["id"] for r in recs}}
+    base = llm_config()
+    per_q: dict[str, list[dict]] = {}
+    for r in recs:
+        per_q.setdefault(r["mode"], []).append(r)
+    S = {m: E.summarize_mode(per_q[m]) for m in per_q}
+    cost_answer = sum((r["usage"].get("cost_usd") or 0) for r in recs)
+    jr = [r["judge"] for r in recs if r.get("judge") and not r["judge"].get("cached")]
+    cost_judge = sum(j.get("input_tokens", 0) for j in jr) / 1e6 * E.JUDGE_PRICE["input"] + sum(j.get("output_tokens", 0) for j in jr) / 1e6 * E.JUDGE_PRICE["output"]
+    pv = base["prompt_version"]
+    meta.update({"run": run_dir.name, "retrieval": base["retrieval"], "refusal": base["refusal"], "model": base["model"], "prompt_version": pv,
+                 "prompt_sha": P.prompt_sha256(pv), "fuzzy_threshold": base.get("quote_fuzzy_threshold", 90), "judge_sha": E.judge_sha256(),
+                 "cost_answer": cost_answer, "cost_judge": cost_judge, "notes_md": []})
+    meta["dev"] = meta["test"]
+    (run_dir / "summary.md").write_text(E.test_summary_md(meta, per_q, group_map), encoding="utf-8")
+    (run_dir / "config.json").write_text(json.dumps({"meta": meta, "llm_cfg": {k: (str(v) if isinstance(v, Path) else v) for k, v in base.items()}, "summary": S,
+                                                     "judge_calls": len(jr), "note": "dựng lại từ per_question.jsonl (bước ghi config.json lần chạy đầu lỗi do khóa tuple trong metadata; không gọi lại API)"},
+                                                    ensure_ascii=False, indent=1, default=str), encoding="utf-8")
+    print(f"Đã dựng lại {run_dir}: {len(recs)} bản ghi, {len(per_q)} chế độ; trả lời {cost_answer:.4f} USD + judge {cost_judge:.4f} USD")
 
 
 def main_test(a) -> None:
@@ -286,10 +314,13 @@ def main() -> None:
     ap.add_argument("--gate", choices=["or", "dense"], help="or = dense<min_dense_cosine HOẶC bm25<min_bm25; dense = chỉ dense (min_bm25=null). Mặc định theo llm.yaml")
     ap.add_argument("--tag", default="e2e", help="hậu tố tên thư mục run")
     ap.add_argument("--no-judge", action="store_true", help="với --rescore: không chấm lại judge (giữ điểm cũ)")
+    ap.add_argument("--rebuild", metavar="RUN_DIR", help="dựng lại summary.md/config.json của run TEST từ per_question.jsonl (không gọi API)")
     ap.add_argument("--split", default="dev", choices=["dev", "test"])
     ap.add_argument("--final", action="store_true", help="bắt buộc khi --split test: chạy MỘT LẦN cuối, chỉ để báo cáo")
     ap.add_argument("--infra-retry", metavar="LY_DO", help="chạy lại test sau lỗi hạ tầng (ghi lý do vào khóa); không dùng để chạy lại vì kết quả")
     a = ap.parse_args()
+    if a.rebuild:
+        return rebuild_test(Path(a.rebuild))
     if a.split == "test":
         return main_test(a)
     if a.rescore:

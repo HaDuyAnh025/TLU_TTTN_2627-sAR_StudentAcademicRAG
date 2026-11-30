@@ -394,7 +394,10 @@ def test_summary_md(meta: dict, per_q: dict, group_map: dict) -> str:
     modes = list(per_q)
     groups = [("toàn bộ", None), ("LLM-sinh", "llm"), ("human", "human")]
     head = summary_md(meta, {m: summarize_mode(per_q[m]) for m in modes}, per_q).split("## 1. Hành vi", 1)[0]
-    L = [head.replace("# Đánh giá end-to-end trên DEV", "# Đánh giá end-to-end trên TEST (chạy một lần, chỉ để báo cáo)").rstrip(), "",
+    head = (head.replace("# Đánh giá end-to-end trên DEV", "# Đánh giá end-to-end trên TEST (chạy một lần, chỉ để báo cáo)")
+            .replace("- Tập dev:", "- Tập test:").replace("(khớp DEV_FROZEN.md)", "(khớp TESTSET_FROZEN.md)")
+            .replace("cho cả 3 chế độ; quyết định đa phiên bản: v4_text | v5 exact | v5 fuzzy (ngưỡng", "cho mọi chế độ; quyết định đa phiên bản: v4_text | v5 exact | v5 fuzzy (ngưỡng"))
+    L = [head.rstrip(), "",
          f"- Hệ thống chính: **v5_fuzzy** (cổng OR); ablation: v4_text, v5_exact (cùng cổng OR) và v5_fuzzy_dense (cổng chỉ dense < {meta['refusal']['min_dense_cosine']})",
          "- Kết quả test KHÔNG dùng để chọn/chỉnh tham số (docs/eval_plan_final.md mục 5).", "",
          "## Độ tin cậy: accuracy và judge TB, bootstrap 95% (1000 lần, seed 42)", "",
