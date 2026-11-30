@@ -115,7 +115,7 @@ def main() -> None:
     a = ap.parse_args()
     rows = T.load_questions(ROOT / "data" / "eval" / "questions.jsonl")
     pre = preflight(rows) if not a.smoke else {"test": {"n": 0, "sha256": "smoke"}, "index": {"frozen_sha": "smoke"}, "plan_commit": "smoke", "config_checks": {}}
-    prev = sorted(p.name for p in (ROOT / "data" / "eval" / "runs").glob("*_TEST"))
+    prev = sorted(p.name for p in (ROOT / "data" / "eval" / "runs").glob("*_TEST") if re.fullmatch(r"\d{8}-\d{6}_TEST", p.name))   # chỉ lần chạy truy hồi (không tính *_e2e_TEST)
     if prev and not a.rerun_reason and not a.smoke:
         raise SystemExit(f"Dừng: đã có lần chạy test {prev}. Test chỉ chạy MỘT lần; chỉ chạy lại khi hỏng vì hạ tầng (--rerun-reason).")
     if not a.final:
