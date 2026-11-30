@@ -45,7 +45,8 @@ Chỉ để báo cáo so sánh, không để chọn lại hệ thống chính.
 - **Nhóm LLM-sinh** (`created_by = llm`) và **nhóm human** (`source = human`, toàn bộ nằm trong test): mọi chỉ số báo riêng từng nhóm và gộp chung, kèm số câu mỗi nhóm.
 - Ngoài ra chia theo `doc_type`, theo `type` câu hỏi, câu phụ thuộc khóa, và nhóm ctdt (ablation VLM).
 - Nhóm human nhỏ nên báo kèm số câu, không suy diễn thống kê.
-- Số câu test và sha256 của tập test ghi vào TESTSET_FROZEN (ghi sau khi nhập xong câu human, trước khi chạy test).
+- **Quy mô đã chốt (2026-11-29):** dev 48 câu (34 answer, 3 ask_clarify, 11 refuse); test 120 câu (100 LLM-sinh, 20 human). sha256 và bảng chi tiết: `docs/frozen/DEV_FROZEN_2026-11-29.md`, `docs/frozen/TESTSET_FROZEN_2026-11-29.md`.
+- **Chống rò rỉ:** câu đã được sửa nhãn sau khi xem đầu ra hệ thống thì luôn ở dev (`pinned_dev` trong `configs/testset.yaml`: q0092, q0150), xem `docs/eval_metrics.md` mục Chia dev/test.
 
 ## 5. Quy tắc
 

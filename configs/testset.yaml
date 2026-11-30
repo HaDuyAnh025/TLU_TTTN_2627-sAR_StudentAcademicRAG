@@ -6,7 +6,11 @@ split:                        # quy tắc chia (gen_testset.py --split); câu đ
   human: test                 # câu người viết (source=human): toàn bộ vào test
   # NGOẠI LỆ ask_clarify_or_multi_version: không gom theo doc_id; đúng 1 câu vào dev (nếu có >= 2 câu không phải human), còn lại vào test.
   # Lý do: cần ít nhất 1 câu ở dev để so các chế độ quyết định đa phiên bản; các câu này thường chung tài liệu chính nên gom theo doc_id sẽ dồn hết vào test.
-  group_exempt: {ask_clarify_or_multi_version: {dev_count: 1}}
+  group_exempt: {ask_clarify_or_multi_version: {dev_count: 1}}   # dev_count là SỐ TỐI THIỂU câu vào dev (kể cả câu ghim), không phải tối đa
+  # Câu GHIM vào dev: nhãn bị đổi/kiểm sau khi đã thấy đầu ra của hệ thống trên dev, nên đưa vào test là rò rỉ. Quy tắc chung: xem docs/eval_metrics.md.
+  #   q0092: đổi answer -> ask_clarify_or_multi_version sau phân tích lỗi dev (đáp án vàng bỏ qua khác biệt giữa các phiên bản quy chế)
+  #   q0150: đổi refuse -> ask_clarify_or_multi_version (điều "Tổ chức đăng ký học" khác nhau theo phiên bản quy chế) sau khi xem kết quả dev
+  pinned_dev: [q0092, q0150]
   group_by: doc               # cùng doc_id (= cùng đợt/thông báo) thì cùng split; phân tầng expected_behavior x doc_type, seed cố định ở trên
 overgen: 0.4                  # sinh dư 40% để còn loại
 

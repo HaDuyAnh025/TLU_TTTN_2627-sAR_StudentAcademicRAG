@@ -178,3 +178,16 @@ def test_assign_splits_ask_clarify_exemption():
     again = [dict(r) for r in rows]
     T.assign_splits(again, 7, 0.3, split_cfg=cfg)                    # đã có split thì giữ nguyên
     assert {r["id"]: r["split"] for r in again} == sp
+
+
+def test_assign_splits_pinned_dev_overrides_and_counts_toward_ask_clarify_minimum():
+    ac = "ask_clarify_or_multi_version"
+    def mk(i, beh, doc, split=""):
+        return T.new_question(id=i, expected_behavior=beh, doc_type="quy_che", split=split, expected=[{"doc_id": doc, "char_start": 0, "char_end": 5, "quote": "x"}],
+                              review={"status": "accepted", "reviewer": "a", "time": "", "note": ""})
+    rows = [mk("c1", ac, "D", "dev"), mk("p1", ac, "D", "test"), mk("p2", "refuse", "E"), mk("c2", ac, "F"), mk("c3", ac, "G")]
+    cfg = {"dev_frac": {"answer": 0.3, "refuse": 0.5}, "human": "test", "group_by": "doc", "group_exempt": {ac: {"dev_count": 1}}, "pinned_dev": ["p1", "p2"]}
+    T.assign_splits(rows, 42, 0.3, split_cfg=cfg)
+    sp = {r["id"]: r["split"] for r in rows}
+    assert sp["p1"] == "dev" and sp["p2"] == "dev"            # ghim thắng cả split cũ (test) lẫn quy tắc chia
+    assert sp["c2"] == "test" and sp["c3"] == "test"          # dev_count là tối thiểu: đã có 2 câu ask_clarify ở dev (c1, p1) nên không thêm

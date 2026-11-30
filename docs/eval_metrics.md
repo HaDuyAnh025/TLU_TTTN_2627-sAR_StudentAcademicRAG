@@ -39,7 +39,9 @@ Quy tắc trong `configs/testset.yaml` (mục `split`), seed cố định; câu 
 - Phân tầng theo `expected_behavior` × `doc_type`. `answer`: 30% dev / 70% test. `refuse`: 50% / 50%.
 - Câu người viết (`source: human`): toàn bộ vào test.
 - Các câu cùng `doc_id` của span đầu (cùng thông báo, cùng đợt) vào cùng một split, để dev và test không chia sẻ cùng tài liệu.
-- **Ngoại lệ `ask_clarify_or_multi_version`:** không gom theo `doc_id`. Nếu có ít nhất 2 câu loại này (không tính câu human) thì đúng 1 câu vào dev, các câu còn lại vào test; chọn câu vào dev theo seed. Lý do: cần ít nhất 1 câu ở dev để so các chế độ quyết định đa phiên bản; các câu này thường chung tài liệu chính nên gom theo `doc_id` sẽ dồn hết vào test và dev không có câu nào.
+- **Ngoại lệ `ask_clarify_or_multi_version`:** không gom theo `doc_id`. Nếu có ít nhất 2 câu loại này (không tính câu human) thì ít nhất 1 câu vào dev (kể cả câu ghim), các câu còn lại vào test; câu vào dev chọn theo seed. Lý do: cần ít nhất 1 câu ở dev để so các chế độ quyết định đa phiên bản; các câu này thường chung tài liệu chính nên gom theo `doc_id` sẽ dồn hết vào test và dev không có câu nào.
+- **Quy tắc chung: câu đã được sửa nhãn sau khi xem đầu ra hệ thống thì luôn ở dev.**
+- **Câu ghim vào dev (`pinned_dev`):** câu đã được sửa nhãn (hoặc kiểm lại nhãn) sau khi xem đầu ra của hệ thống trên dev thì luôn ở dev, kể cả khi quy tắc chia sẽ đưa nó vào test, vì nhãn đó đã chịu ảnh hưởng của kết quả chạy; đưa vào test là rò rỉ. Danh sách hiện tại: q0092, q0150 (cả hai đổi nhãn sang ask_clarify_or_multi_version sau phân tích lỗi dev). Với ngoại lệ ask_clarify, `dev_count` là số tối thiểu câu ở dev, câu ghim được tính vào.
 - Chỉnh tham số chỉ trên dev. Tập test chỉ chạy một lần cuối (`--split test --final`).
 
 ## Lưu ý khi báo cáo

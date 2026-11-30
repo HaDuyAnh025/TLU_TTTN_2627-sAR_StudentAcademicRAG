@@ -365,7 +365,8 @@ def assign_splits(rows: list[dict], seed: int = 42, dev_frac: float = 0.3, statu
       dev_frac: {answer: 0.3, refuse: 0.5, ask_clarify_or_multi_version: 0.5}   # theo expected_behavior
       human: test            # câu người viết: toàn bộ vào test (không dùng để chỉnh tham số)
       group_by: doc          # cùng doc_id (câu cùng tài liệu = cùng đợt) thì cùng split
-      group_exempt: {ask_clarify_or_multi_version: {dev_count: 1}}   # ngoại lệ: không gom theo doc_id; đúng 1 câu vào dev (nếu có >= 2 câu), còn lại test
+      group_exempt: {ask_clarify_or_multi_version: {dev_count: 1}}   # ngoại lệ: không gom theo doc_id; ít nhất 1 câu vào dev (nếu có >= 2 câu), còn lại test
+      pinned_dev: [q0092, q0150]   # câu sửa nhãn sau khi xem đầu ra hệ thống trên dev: luôn ở dev (tránh rò rỉ sang test)
     Phân tầng theo expected_behavior x doc_type. Nhóm (cùng doc_id chính = doc của span đầu) được gán NGUYÊN khối: duyệt nhóm lớn trước,
     mỗi nhóm vào bên làm sai số so với mục tiêu từng tầng nhỏ hơn; hòa thì theo seed. Câu refuse không có tài liệu: mỗi câu một nhóm.
     Trả {split: số câu mới gán}."""
@@ -374,6 +375,12 @@ def assign_splits(rows: list[dict], seed: int = 42, dev_frac: float = 0.3, statu
     fr = {k: float(v) for k, v in (split_cfg.get("dev_frac") or {}).items()}
     default = float(split_cfg.get("dev_frac_default", dev_frac))
     added = {"dev": 0, "test": 0}
+    # câu GHIM vào dev (nhãn sửa/kiểm sau khi đã thấy đầu ra hệ thống trên dev): luôn ở dev, kể cả khi trước đó nằm ở test
+    pinned = set(split_cfg.get("pinned_dev") or [])
+    for r in rows:
+        if r["id"] in pinned and r["review"]["status"] in statuses and r.get("split") != "dev":
+            r["split"] = "dev"
+            added["dev"] += 1
     todo = []
     for r in rows:
         if r["review"]["status"] not in statuses or r.get("split"):
