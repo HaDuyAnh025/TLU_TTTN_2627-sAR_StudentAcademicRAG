@@ -25,7 +25,10 @@ MODES = {
     "v4_text": {"version_decision": "v4_text"},
     "v5_exact": {"version_decision": "v5_json_quote", "version_decision_quote_match": "exact"},
     "v5_fuzzy": {"version_decision": "v5_json_quote", "version_decision_quote_match": "fuzzy"},
+    "v5_fuzzy_dense": {"version_decision": "v5_json_quote", "version_decision_quote_match": "fuzzy", "_gate_dense": True},  # cổng chỉ dense (min_bm25 = null)
 }
+DEFAULT_MODES = ["v4_text", "v5_exact", "v5_fuzzy"]
+TEST_MODES = ["v5_fuzzy", "v4_text", "v5_exact", "v5_fuzzy_dense"]   # v5_fuzzy + cổng OR = hệ thống chính; còn lại là ablation (docs/eval_plan_final.md mục 2)
 
 JUDGE_MODEL = "gpt-5.4-mini"
 JUDGE_SYSTEM = (
@@ -357,3 +360,54 @@ def rescore_notes_md(N: dict, judge_calls: int, judge_cost: float, src: str, bas
                  "với các câu này citation được tính lại và judge cũ được giữ nguyên.")
     L += ["", "Latency, token, chi phí trả lời lấy nguyên từ run gốc (chỉ gồm các câu còn lại).", ""]
     return L
+
+
+# ------------------------------------------------------------------ test: nhóm + bootstrap CI
+def group_of(q: dict) -> str:
+    return "human" if q.get("created_by") == "human" or q.get("source") == "human" else "llm"
+
+
+def bootstrap_ci(values: list, n: int = 1000, seed: int = 42, alpha: float = 0.05):
+    """(mean, lo, hi): percentile bootstrap, resample có hoàn lại theo câu, random.Random(seed)."""
+    import random
+    v = [x for x in values if x is not None]
+    if not v:
+        return None
+    rng = random.Random(seed)
+    m = len(v)
+    means = sorted(sum(v[rng.randrange(m)] for _ in range(m)) / m for _ in range(n))
+    return sum(v) / m, means[int(n * alpha / 2)], means[min(n - 1, int(n * (1 - alpha / 2)))]
+
+
+def ci_values(recs: list[dict]) -> dict:
+    acc = [1.0 if r["expected"] == r["actual"] else 0.0 for r in recs]
+    judge = [float(r["judge"]["diem"]) for r in recs if r.get("judge") and r["judge"]["diem"] is not None]
+    return {"accuracy": bootstrap_ci(acc), "judge": bootstrap_ci(judge), "n": len(recs), "n_judge": len(judge)}
+
+
+def fmt_ci(c) -> str:
+    return "—" if not c else f"{c[0]:.3f} [{c[1]:.3f}; {c[2]:.3f}]"
+
+
+def test_summary_md(meta: dict, per_q: dict, group_map: dict) -> str:
+    """Báo cáo test: hệ thống chính (v5_fuzzy, cổng OR) + ablation; ba nhóm toàn bộ / LLM-sinh / human; CI bootstrap 95% (1000, seed 42)."""
+    modes = list(per_q)
+    groups = [("toàn bộ", None), ("LLM-sinh", "llm"), ("human", "human")]
+    head = summary_md(meta, {m: summarize_mode(per_q[m]) for m in modes}, per_q).split("## 1. Hành vi", 1)[0]
+    L = [head.replace("# Đánh giá end-to-end trên DEV", "# Đánh giá end-to-end trên TEST (chạy một lần, chỉ để báo cáo)").rstrip(), "",
+         f"- Hệ thống chính: **v5_fuzzy** (cổng OR); ablation: v4_text, v5_exact (cùng cổng OR) và v5_fuzzy_dense (cổng chỉ dense < {meta['refusal']['min_dense_cosine']})",
+         "- Kết quả test KHÔNG dùng để chọn/chỉnh tham số (docs/eval_plan_final.md mục 5).", "",
+         "## Độ tin cậy: accuracy và judge TB, bootstrap 95% (1000 lần, seed 42)", "",
+         "| nhóm | chế độ | n | accuracy [95% CI] | n judge | judge TB [95% CI] |", "|---|---|---|---|---|---|"]
+    for gname, g in groups:
+        for m in modes:
+            recs = [r for r in per_q[m] if g is None or group_map[r["id"]] == g]
+            c = ci_values(recs)
+            L.append(f"| {gname} | {m} | {c['n']} | {fmt_ci(c['accuracy'])} | {c['n_judge']} | {fmt_ci(c['judge'])} |")
+    for gname, g in groups:
+        pq = {m: [r for r in per_q[m] if g is None or group_map[r["id"]] == g] for m in modes}
+        S = {m: summarize_mode(pq[m]) for m in modes}
+        n_q = len(next(iter(pq.values())))
+        body = summary_md(meta, S, pq).split("## 1. Hành vi", 1)[1]
+        L += ["", f"# Nhóm: {gname} ({n_q} câu)", "", "## 1. Hành vi" + body]
+    return chr(10).join(L)

@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import argparse
 import copy
+import re
+import subprocess
 import hashlib
 import json
 import sys
@@ -48,6 +50,9 @@ def gates() -> tuple[list[dict], dict]:
 
 def build_pipeline(base_cfg: dict, over: dict, retriever=None, llm=None) -> Pipeline:
     cfg = copy.deepcopy(base_cfg)
+    over = dict(over)
+    if over.pop("_gate_dense", False):
+        cfg["refusal"] = {**cfg["refusal"], "min_bm25": None}
     cfg.update(over)
     pipe = Pipeline(cfg, retriever=retriever, llm=llm)
     last: dict = {}
@@ -62,7 +67,7 @@ def build_pipeline(base_cfg: dict, over: dict, retriever=None, llm=None) -> Pipe
     return pipe
 
 
-def dry_run(qs: list[dict], base: dict, meta: dict) -> float:
+def dry_run(qs: list[dict], base: dict, meta: dict, n_modes: int = 3) -> float:
     pipe = build_pipeline(base, E.MODES["v4_text"])
     print("[warm-up]", pipe.warmup())
     price = base["price_per_1m_tokens"]
@@ -78,14 +83,14 @@ def dry_run(qs: list[dict], base: dict, meta: dict) -> float:
     one = tin / 1e6 * price["input"] + tout_hi / 1e6 * price["output"]
     v5_extra = n_decide * 1600 / 1e6 * price["input"] + n_decide * 120 / 1e6 * price["output"]
     judge = 3 * ans * (900 / 1e6 * E.JUDGE_PRICE["input"] + 700 / 1e6 * E.JUDGE_PRICE["output"])
-    total = one * 3 + 2 * v5_extra + judge
+    total = one * n_modes + (n_modes - 1) * v5_extra + judge * n_modes / 3
     print(f"[DRY-RUN] dev {len(qs)} câu; mỗi chế độ ≈ {calls} lần gọi, {tin} token vào, ra tối đa ≈ {tout_hi}; câu nhiều phiên bản ≈ {n_decide}")
     print(f"  trả lời: ≈ {one:.4f} USD x 3 chế độ (+ v5 thêm ≈ {v5_extra:.4f} x 2); judge ≈ {judge:.4f} USD (tối đa {3 * ans} lần gọi, thực tế ít hơn do dùng chung câu trả lời giống nhau)")
     print(f"  TỔNG ƯỚC TÍNH (cận trên): {total:.4f} USD (trần dừng {MAX_COST_USD} USD)")
     return total
 
 
-def run(qs: list[dict], base: dict, meta: dict, out_dir: Path, modes: list[str] | None = None) -> None:
+def run(qs: list[dict], base: dict, meta: dict, out_dir: Path, modes: list[str] | None = None, group_map: dict | None = None) -> None:
     ix = ChunkIndex.load(CHUNKS / "c2_chunks.jsonl")
     llm = OpenAILLM(base)
     judge = E.Judge(llm._get_client, ROOT / "data" / "processed" / "llm_usage.jsonl")
@@ -93,10 +98,10 @@ def run(qs: list[dict], base: dict, meta: dict, out_dir: Path, modes: list[str] 
     print("[warm-up]", first.warmup())
     retr = first.retriever
     out_dir.mkdir(parents=True, exist_ok=True)
-    per_q: dict[str, list[dict]] = {m: [] for m in (modes or E.MODES)}
+    per_q: dict[str, list[dict]] = {m: [] for m in (modes or E.DEFAULT_MODES)}
     cost_answer = 0.0
     fout = (out_dir / "per_question.jsonl").open("w", encoding="utf-8")
-    for mode in (modes or list(E.MODES)):
+    for mode in (modes or E.DEFAULT_MODES):
         over = E.MODES[mode]
         pipe = build_pipeline(base, over, retriever=retr, llm=llm)
         for i, q in enumerate(qs, 1):
@@ -134,7 +139,11 @@ def run(qs: list[dict], base: dict, meta: dict, out_dir: Path, modes: list[str] 
                         "Chốt `v5_json_quote` + `quote_match: fuzzy` làm mặc định (llm.yaml). Lý do: e2e dev không phân biệt 3 chế độ (chỉ 3 câu đi qua bước quyết định, "
                         "khác biệt nằm trong nhiễu sinh); chọn theo đảm bảo tất định chống bịa ở bước quyết định.",
                         f"Cổng từ chối của run này: {base['refusal']}", ""]
-    (out_dir / "summary.md").write_text(E.summary_md(meta, S, per_q), encoding="utf-8")
+    if group_map is not None:
+        meta["notes_md"] = []
+        (out_dir / "summary.md").write_text(E.test_summary_md(meta, per_q, group_map), encoding="utf-8")
+    else:
+        (out_dir / "summary.md").write_text(E.summary_md(meta, S, per_q), encoding="utf-8")
     (out_dir / "config.json").write_text(json.dumps({"meta": meta, "llm_cfg": {k: (str(v) if isinstance(v, Path) else v) for k, v in base.items()},
                                                      "summary": S, "judge_calls": judge.calls}, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
     print(f"\nXong. {out_dir}\n  trả lời {cost_answer:.4f} USD + judge {judge.cost():.4f} USD")
@@ -194,6 +203,81 @@ def rescore_run(run_dir: Path, use_judge: bool = True) -> Path:
     return run_dir / "summary_rescored.md"
 
 
+TEST_COST_CAP = 2.0
+LOCK = ROOT / "data" / "eval" / "runs" / "TEST_RUN_LOCK.json"
+
+
+def frozen_set_sha(path: Path, label: str) -> dict:
+    txt = Path(path).read_text(encoding="utf-8")
+    m = re.search(r"sha256[^`]*`([0-9a-f]{64})`", txt)
+    n = re.search(r"Số câu " + label + r": \*\*(\d+)\*\*", txt)
+    return {"sha256": m.group(1) if m else None, "n": int(n.group(1)) if n else None}
+
+
+def test_gates() -> tuple[list[dict], dict]:
+    """Kiểm trước khi chạy TEST: sha TESTSET_FROZEN, FROZEN (d) + index, kế hoạch đã commit, cấu hình khớp kế hoạch."""
+    qpath = ROOT / "data" / "eval" / "questions.jsonl"
+    rows = T.load_questions(qpath)
+    cur = T.split_fingerprint(rows, "test")
+    fz = frozen_set_sha(ROOT / "data" / "eval" / "TESTSET_FROZEN.md", "test")
+    if fz["sha256"] != cur["sha256"] or fz["n"] != cur["n"]:
+        raise SystemExit(f"Dừng: tập test lệch TESTSET_FROZEN.md (file {fz}; hiện tại {cur['sha256']} n={cur['n']})")
+    copy_t = ROOT / "docs" / "frozen" / "TESTSET_FROZEN_2026-11-29.md"
+    if not copy_t.exists() or cur["sha256"] not in copy_t.read_text(encoding="utf-8"):
+        raise SystemExit("Dừng: docs/frozen/TESTSET_FROZEN_2026-11-29.md thiếu hoặc không chứa sha tập test")
+    dev = E.check_dev_frozen(rows, ROOT / "data" / "eval" / "DEV_FROZEN.md")
+    ecfg = load_config("embedding")
+    check_index_gate(CHUNKS / "FROZEN.md", ROOT / ecfg["usage_log"], CHUNKS, files=["c1_chunks.jsonl", "c2_chunks.jsonl", "c3_chunks.jsonl", "c2_novlm_chunks.jsonl"])
+    fz_sha = sha256_file(CHUNKS / "FROZEN.md")
+    copy_d = ROOT / "docs" / "frozen" / "FROZEN_2026-11-29d.md"
+    if not copy_d.exists() or sha256_file(copy_d) != fz_sha:
+        raise SystemExit("Dừng: FROZEN.md hiện tại không phải bản docs/frozen/FROZEN_2026-11-29d.md")
+    plan = "docs/eval_plan_final.md"
+    tracked = subprocess.run(["git", "ls-files", "--error-unmatch", plan], cwd=ROOT, capture_output=True).returncode == 0
+    clean = subprocess.run(["git", "diff", "--quiet", "HEAD", "--", plan], cwd=ROOT).returncode == 0
+    if not (tracked and clean):
+        raise SystemExit(f"Dừng: {plan} chưa được commit (tracked={tracked}, không thay đổi so với HEAD={clean})")
+    c, rcfg = llm_config(), load_config("retrieval")
+    want = [("retrieval", c["retrieval"], {"config": "c2", "mode": "hybrid"}), ("min_dense_cosine", c["refusal"]["min_dense_cosine"], 0.4640),
+            ("min_bm25", c["refusal"]["min_bm25"], 18.04), ("version_decision", c["version_decision"], "v5_json_quote"),
+            ("quote_match", c["version_decision_quote_match"], "fuzzy"), ("quote_fuzzy_threshold", c["quote_fuzzy_threshold"], 90),
+            ("prompt_version", c["prompt_version"], "v4"), ("multi_version", c["multi_version"], "llm_decide"),
+            ("time_boost.enabled", (rcfg.get("time_boost") or {}).get("enabled"), False), ("judge_model", E.JUDGE_MODEL, "gpt-5.4-mini")]
+    bad = [f"{k}: {got!r} != {exp!r}" for k, got, exp in want if got != exp]
+    if bad:
+        raise SystemExit("Dừng: cấu hình không khớp docs/eval_plan_final.md:" + chr(10) + "  " + (chr(10) + "  ").join(bad))
+    plan_commit = subprocess.run(["git", "log", "-1", "--format=%h", "--", plan], cwd=ROOT, capture_output=True, text=True).stdout.strip()
+    return rows, {"dev": dev, "test": cur, "frozen_md_sha": fz_sha, "questions_sha": sha256_file(qpath), "plan_commit": plan_commit, "split": "test"}
+
+
+def main_test(a) -> None:
+    global MAX_COST_USD
+    if not a.final:
+        raise SystemExit("Tập test chỉ chạy cuối để báo cáo: thêm --final. KHÔNG chỉnh tham số dựa trên kết quả test.")
+    rows, meta = test_gates()
+    ids = set(meta["test"]["ids"])
+    qs = sorted((r for r in rows if r["id"] in ids), key=lambda r: r["id"])
+    group_map = {q["id"]: E.group_of(q) for q in qs}
+    print(f"Cổng TEST đạt: TESTSET_FROZEN khớp ({meta['test']['n']} câu: {sum(g == 'llm' for g in group_map.values())} LLM-sinh, "
+          f"{sum(g == 'human' for g in group_map.values())} human; sha {meta['test']['sha256'][:12]}…); FROZEN (d) khớp index; "
+          f"docs/eval_plan_final.md đã commit ({meta['plan_commit']}); cấu hình khớp kế hoạch")
+    MAX_COST_USD = TEST_COST_CAP
+    base = llm_config()
+    est = dry_run(qs, base, meta, n_modes=len(E.TEST_MODES))
+    if est > TEST_COST_CAP:
+        raise SystemExit(f"Dừng: ước tính {est:.4f} USD > {TEST_COST_CAP} USD")
+    if not a.yes:
+        print("Chưa gọi LLM. Thêm --yes để chạy thật.")
+        return
+    if LOCK.exists() and not a.infra_retry:
+        raise SystemExit(f"Dừng: test đã chạy ({LOCK.read_text(encoding='utf-8')[:200]}). Chỉ chạy lại khi lỗi hạ tầng: --infra-retry LY_DO")
+    log = json.loads(LOCK.read_text(encoding="utf-8")) if LOCK.exists() else {"runs": []}
+    log["runs"].append({"at": time.strftime("%Y-%m-%dT%H:%M:%S"), "reason": a.infra_retry or "chạy lần đầu", "test_sha": meta["test"]["sha256"]})
+    LOCK.parent.mkdir(parents=True, exist_ok=True)
+    LOCK.write_text(json.dumps(log, ensure_ascii=False, indent=1), encoding="utf-8")
+    run(qs, base, meta, ROOT / "data" / "eval" / "runs" / (time.strftime("%Y%m%d-%H%M%S") + "_e2e_TEST"), list(E.TEST_MODES), group_map)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--yes", action="store_true", help="gọi API thật (mặc định chỉ dry-run)")
@@ -202,7 +286,12 @@ def main() -> None:
     ap.add_argument("--gate", choices=["or", "dense"], help="or = dense<min_dense_cosine HOẶC bm25<min_bm25; dense = chỉ dense (min_bm25=null). Mặc định theo llm.yaml")
     ap.add_argument("--tag", default="e2e", help="hậu tố tên thư mục run")
     ap.add_argument("--no-judge", action="store_true", help="với --rescore: không chấm lại judge (giữ điểm cũ)")
+    ap.add_argument("--split", default="dev", choices=["dev", "test"])
+    ap.add_argument("--final", action="store_true", help="bắt buộc khi --split test: chạy MỘT LẦN cuối, chỉ để báo cáo")
+    ap.add_argument("--infra-retry", metavar="LY_DO", help="chạy lại test sau lỗi hạ tầng (ghi lý do vào khóa); không dùng để chạy lại vì kết quả")
     a = ap.parse_args()
+    if a.split == "test":
+        return main_test(a)
     if a.rescore:
         rescore_run(Path(a.rescore), use_judge=not a.no_judge)
         return
