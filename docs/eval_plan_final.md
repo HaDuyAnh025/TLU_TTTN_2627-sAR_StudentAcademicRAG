@@ -54,3 +54,12 @@ Chỉ để báo cáo so sánh, không để chọn lại hệ thống chính.
 
 - Test chỉ chạy một lần cuối (`--split test --final`); không chạy lại sau khi thấy kết quả để điều chỉnh.
 - Mọi ngưỡng, hệ số và lựa chọn trong mục 1 đã chốt trên dev trước khi chạy test.
+
+## 6. Ablation sau test (Tuần 4) — khai báo TRƯỚC khi chạy
+
+Phạm vi: c2, các chế độ `hybrid_linear` (alpha), `hybrid_mmr` (mmr_lambda), `hybrid_rerank` với 3 reranker (`bge_onnx`, `ms_marco_minilm`, `minilm_biencoder`; n_rerank 10, max_length 256), so với mốc `hybrid` (RRF, không rerank). Không đổi hệ thống chính ở mục 1 trừ khi đạt điều kiện dưới đây.
+
+- **Quy tắc chọn tham số (chỉ trên DEV):** α (hybrid_linear) và λ (hybrid_mmr) là giá trị có R@budget cao nhất; hòa thì MRR cao hơn. Lưới: α ∈ {0.3, 0.5, 0.7}; λ ∈ {0.5, 0.7, 0.85}, mmr_pool 30, mmr_relevance "rrf".
+- **Điều kiện thay hệ thống chính (chỉ xét trên DEV):** so với hybrid RRF cần đồng thời ΔR@budget ≥ +0.03, ΔMRR ≥ 0 và latency p50 ≤ 1 s. Kết quả TEST post-hoc không dùng cho quyết định này.
+- **TEST post-hoc:** chạy một lần (cờ `--posthoc`, không tính vào TEST_RUN_LOCK) với α, λ đã chọn trên dev + 3 reranker + mốc hybrid; chỉ để báo cáo, ghi rõ "post-hoc, không dùng để chọn tham số". Độ trễ đo khi máy rảnh.
+- **Chỉ số:** R@1/5/10, MRR, R@budget, Precision@1/3/5, n_docs_top5, latency p50/p95; bootstrap CI 95% (1000 lần, seed 42) cho R@budget và MRR; hiệu ghép cặp so với hybrid RRF.
