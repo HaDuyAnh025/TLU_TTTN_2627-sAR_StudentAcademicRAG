@@ -63,3 +63,4 @@ Phạm vi: c2, các chế độ `hybrid_linear` (alpha), `hybrid_mmr` (mmr_lambd
 - **Điều kiện thay hệ thống chính (chỉ xét trên DEV):** so với hybrid RRF cần đồng thời ΔR@budget ≥ +0.03, ΔMRR ≥ 0 và latency p50 ≤ 1 s. Kết quả TEST post-hoc không dùng cho quyết định này.
 - **TEST post-hoc:** chạy một lần (cờ `--posthoc`, không tính vào TEST_RUN_LOCK) với α, λ đã chọn trên dev + 3 reranker + mốc hybrid; chỉ để báo cáo, ghi rõ "post-hoc, không dùng để chọn tham số". Độ trễ đo khi máy rảnh.
 - **Chỉ số:** R@1/5/10, MRR, R@budget, Precision@1/3/5, n_docs_top5, latency p50/p95; bootstrap CI 95% (1000 lần, seed 42) cho R@budget và MRR; hiệu ghép cặp so với hybrid RRF.
+- **Precision@k:** chunk trong top-k được tính là đúng khi cùng `doc_id` và giao ≥ 1 ký tự với một span vàng; Precision@k = số chunk đúng / k. `n_docs_top5` = số `doc_id` khác nhau trong top-5.
