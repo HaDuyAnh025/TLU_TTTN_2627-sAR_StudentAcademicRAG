@@ -14,3 +14,10 @@ hf_cache_dir: data/cache/hf
 # Boost RRF theo mốc thời gian trong câu hỏi (năm học, học kỳ + nhóm, tháng/năm, ngày) cho chunk có tiêu đề/ngày văn bản khớp. KHÔNG lọc cứng.
 # factor đặt TRƯỚC (không dò). enabled chỉ bật khi dev R@budget tăng và không câu nào giảm (thử nghiệm B).
 time_boost: {enabled: false, factor: 1.2}   # THỬ NGHIỆM B (dev c2/hybrid): R@budget 0.7604 -> 0.7512, q0081 giảm 1.0 -> 0 => KHÔNG giữ
+# --- Ablation Tuần 4 (KHÔNG đổi cấu hình mặc định c2 + hybrid RRF, không rerank). Gọi: retrieve(q, "c2", mode, ctx, params={...}); params ghi đè các giá trị dưới đây.
+# mode hybrid_linear: score = alpha*norm(dense) + (1-alpha)*norm(bm25), min-max theo câu hỏi, top-k ứng viên mỗi nhánh = linear.k; alpha=1 ~ dense, alpha=0 ~ bm25.
+linear: {alpha: 0.5, k: 50}
+# mode hybrid_mmr: lấy pool hybrid RRF đầu, chọn lặp top_k theo MMR = lambda*rel - (1-lambda)*max cos(d, d_đã_chọn) trên vector dense_small.
+#   relevance: rrf (mặc định, lambda=1 => đúng top-k hybrid) | cosine (rel = cos(q, d))
+mmr: {lambda: 0.7, pool: 30, relevance: rrf}
+# mode hybrid_rerank + params {reranker: bge_onnx | ms_marco_minilm | minilm_biencoder, n_rerank: 10, max_length: 256}

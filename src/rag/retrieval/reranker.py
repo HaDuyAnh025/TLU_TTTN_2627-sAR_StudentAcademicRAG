@@ -15,6 +15,13 @@ from pathlib import Path
 
 _lock = threading.Lock()
 _instance = None
+_kinds: dict = {}
+
+KINDS = {
+    "bge_onnx": "BAAI/bge-reranker-v2-m3",   # ONNX int8 (mốc)
+    "ms_marco_minilm": "cross-encoder/ms-marco-MiniLM-L6-v2",
+    "minilm_biencoder": "sentence-transformers/all-MiniLM-L6-v2",
+}
 
 
 def sigmoid(x: float) -> float:
@@ -118,9 +125,79 @@ def make_reranker(rcfg: dict, **over) -> Reranker:
     return TorchReranker(r["model"], grad_mode=r.get("grad_mode", "inference_mode"), **common)
 
 
-def get_reranker(rcfg: dict) -> Reranker:
+def get_reranker(rcfg: dict, kind: str | None = None, max_length: int | None = None):
+    """kind None: reranker mặc định theo cấu hình. kind = bge_onnx | ms_marco_minilm | minilm_biencoder: ablation Tuần 4 (nạp một lần mỗi kind)."""
     global _instance
     with _lock:
-        if _instance is None:
-            _instance = make_reranker(rcfg)
-        return _instance
+        if kind is None:
+            if _instance is None:
+                _instance = make_reranker(rcfg)
+            return _instance
+        key = (kind, max_length or 256)
+        if key not in _kinds:
+            _kinds[key] = make_kind_reranker(rcfg, kind, max_length or 256)
+        return _kinds[key]
+
+
+def _dir_size(path) -> int:
+    return sum(f.stat().st_size for f in Path(path).rglob("*") if f.is_file()) if Path(path).exists() else 0
+
+
+class MiniLMCrossEncoder:
+    """cross-encoder/ms-marco-MiniLM-L6-v2 qua sentence-transformers.CrossEncoder (điểm = logit)."""
+
+    def __init__(self, model: str, max_length: int, cache_dir) -> None:
+        from sentence_transformers import CrossEncoder
+        self.model_name = model
+        self.m = CrossEncoder(model, max_length=max_length, device="cpu", cache_folder=str(cache_dir))
+
+    def score_logits(self, query: str, texts: list[str]) -> list[float]:
+        if not texts:
+            return []
+        return [float(x) for x in self.m.predict([(query, t) for t in texts], batch_size=16, show_progress_bar=False)]
+
+    def score(self, query: str, texts: list[str]) -> list[float]:
+        return [sigmoid(x) for x in self.score_logits(query, texts)]
+
+
+class MiniLMBiEncoder:
+    """sentence-transformers/all-MiniLM-L6-v2: xếp lại theo cosine(q, chunk). score_logits trả cosine (đơn điệu theo thứ hạng)."""
+
+    def __init__(self, model: str, max_length: int, cache_dir) -> None:
+        from sentence_transformers import SentenceTransformer
+        self.model_name = model
+        self.m = SentenceTransformer(model, device="cpu", cache_folder=str(cache_dir))
+        self.m.max_seq_length = max_length
+
+    def score_logits(self, query: str, texts: list[str]) -> list[float]:
+        if not texts:
+            return []
+        import numpy as np
+        e = np.asarray(self.m.encode([query] + list(texts), batch_size=16, normalize_embeddings=True, show_progress_bar=False))
+        return [float(x) for x in e[1:] @ e[0]]
+
+    def score(self, query: str, texts: list[str]) -> list[float]:
+        return [sigmoid(x) for x in self.score_logits(query, texts)]
+
+
+def make_kind_reranker(rcfg: dict, kind: str, max_length: int = 256):
+    """Dựng reranker ablation (CPU, max_length mặc định 256); in dung lượng cache tăng thêm và thời gian tải."""
+    import time
+    if kind not in KINDS:
+        raise ValueError(f"reranker phải thuộc {list(KINDS)}")
+    cache = Path(rcfg["hf_cache_dir"])
+    cache.mkdir(parents=True, exist_ok=True)
+    os.environ.setdefault("HF_HOME", str(cache))
+    name = KINDS[kind]
+    before = _dir_size(cache)
+    t0 = time.perf_counter()
+    if kind == "bge_onnx":
+        rr = make_reranker(rcfg, backend="onnx", max_length=max_length)
+    elif kind == "ms_marco_minilm":
+        rr = MiniLMCrossEncoder(name, max_length, cache)
+    else:
+        rr = MiniLMBiEncoder(name, max_length, cache)
+    grown = _dir_size(cache) - before
+    print(f"[reranker] {kind} ({name}): tải/nạp {time.perf_counter() - t0:.1f} s; cache HF tăng {grown / 1e6:.1f} MB"
+          + (" (đã có sẵn trong cache)" if grown <= 0 else ""), flush=True)
+    return rr
