@@ -3,6 +3,7 @@
 Chạy local (từ thư mục gốc repo):  uvicorn app.main:app --port 8000   rồi mở http://localhost:8000
 POST /api/ask {question, khoa?, bac_dao_tao?, config?, mode?} -> AnswerResult (không có embed_text/content đầy đủ; không có khóa API)
 GET  /api/health -> trạng thái Qdrant + mô hình (chỉ cho biết có/không có khóa, không trả khóa)
+Hợp đồng cho frontend Next.js (/api/chat, /api/conversations, /api/feedback, /api/files, /api/admin/...): app/routes.py, docs/api_contract.md
 """
 from __future__ import annotations
 
@@ -75,7 +76,7 @@ def _default_health() -> dict:
     return out
 
 
-def create_app(pipeline=None, health_fn=None, warmup: bool | None = None) -> FastAPI:
+def create_app(pipeline=None, health_fn=None, warmup: bool | None = None, deps=None) -> FastAPI:
     """warmup: khởi động trước khi nhận yêu cầu (pyvi, tiktoken, Qdrant, client OpenAI, reranker nếu bật) để yêu cầu đầu tiên không bị cold start.
     Mặc định chỉ bật khi dùng pipeline thật (không inject); thời gian warm-up báo ở /api/health và KHÔNG tính vào latency của từng câu."""
     state = {"pipeline": pipeline, "warmup": None}
@@ -118,6 +119,10 @@ def create_app(pipeline=None, health_fn=None, warmup: bool | None = None) -> Fas
     @app.get("/", include_in_schema=False)
     def index() -> FileResponse:
         return FileResponse(STATIC / "index.html")
+
+    # Hợp đồng SPEC mục 6 (chat/SSE, hội thoại, phản hồi, file gốc, quản trị): xem app/routes.py và docs/api_contract.md
+    from app.routes import AppDeps, qdrant_indexed_docs, register
+    register(app, deps or AppDeps(indexed_docs_fn=qdrant_indexed_docs), get_pipeline)
 
     return app
 

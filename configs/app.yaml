@@ -1,0 +1,20 @@
+# Backend ứng dụng (app/, src/rag/app_store). Không chứa bí mật: ADMIN_USERNAME, ADMIN_PASSWORD_HASH, JWT_SECRET đặt trong .env.
+db_path: data/app/app.db                 # SQLite (hội thoại, tin nhắn, phản hồi, hàng chờ tải lên); nằm trong data/ nên bị gitignore
+uploads_dir: data/uploads_pending        # file quản trị tải lên, CHỜ xử lý qua pipeline offline (không chunk/index trực tiếp)
+upload_max_mb: 25
+upload_exts: [pdf, docx, png, jpg, jpeg]
+feedback_candidates: data/eval/feedback_candidates.jsonl   # in_test_set=true ghi thêm một dòng vào đây (KHÔNG đụng questions.jsonl)
+
+cors_origins: ["http://localhost:3000"]  # ghi đè bằng biến môi trường APP_CORS_ORIGINS (phân tách bằng dấu phẩy)
+
+rate_limit: {per_minute: 20}             # số câu hỏi / phút / session (chat + regenerate)
+daily_budget_usd: 2.0                    # vượt thì 503 {code: budget_exceeded} cho tới hết ngày
+
+admin: {jwt_hours: 8}
+
+# Nguồn dữ liệu để phục vụ file gốc và danh sách tài liệu (chỉ ĐỌC)
+raw_files_dir: data/raw/files            # thư mục gốc của file PDF/DOCX/ảnh; chỉ phục vụ file nằm TRONG thư mục này
+chunks_dir: data/processed/chunks        # bộ chunk đóng băng (FROZEN.md); dùng đếm chunk và liệt kê chunk của tài liệu
+pii_report: data/processed/chunks/procedural_drop_report.csv   # cột excluded_pii > 0 => tài liệu có vùng bảng danh sách cá nhân, KHÔNG phục vụ file gốc
+frozen_date: "2026-11-29"                # ngày FROZEN, dùng cho updated_at / indexed_at khi tài liệu không có ngày văn bản
+public_hosts: [thanglong.edu.vn, www.thanglong.edu.vn]   # chỉ chuyển hướng 302 tới các host công khai này

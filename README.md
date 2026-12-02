@@ -133,6 +133,18 @@ uvicorn app.main:app --port 8000
 - `POST /api/ask` nhận `{"question": "...", "khoa": 38, "bac_dao_tao": "dai_hoc", "config": "c2", "mode": "hybrid"}` (trừ `question`, mọi trường đều tùy chọn) và trả về câu trả lời kèm `behavior` (`answer` / `refuse` / `ask_clarify` / `multi_version`), trích dẫn `[k]`, kết quả hậu kiểm, token, thời gian. `GET /api/health` kiểm tra Qdrant và mô hình.
 - Cấu hình ở `configs/llm.yaml` (mô hình, giá, ngưỡng từ chối, hành vi khi thiếu khóa) và `configs/retrieval.yaml`. Giá (`price_per_1m_tokens`) để `null` thì chỉ báo token, không quy ra tiền.
 
+## Backend cho giao diện Next.js (chat, hội thoại, quản trị)
+
+Hợp đồng API, SSE, mã lỗi và ví dụ curl: [`docs/api_contract.md`](docs/api_contract.md). Cấu hình: `configs/app.yaml`; bí mật trong `.env` (mẫu: `.env.example`).
+
+```powershell
+pip install -r requirements.txt -r requirements-app.txt
+python scripts/hash_admin_password.py            # nhập mật khẩu, dán hash vào .env: ADMIN_USERNAME, ADMIN_PASSWORD_HASH, JWT_SECRET
+uvicorn app.main:app --port 8000                 # frontend: NEXT_PUBLIC_API_BASE=http://localhost:8000
+```
+
+Dữ liệu ứng dụng lưu ở `data/app/app.db` (gitignore). Quản trị chỉ xếp hàng tài liệu tải lên; reindex/xóa tài liệu đã index trả 409 vì kho đang đóng băng.
+
 ## Lộ trình
 
 | Tuần | Nội dung | Thư mục chính |

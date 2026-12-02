@@ -1,0 +1,4 @@
+# Thêm cho backend ứng dụng (app/routes.py): cài kèm requirements.txt
+#   pip install -r requirements.txt -r requirements-app.txt
+bcrypt            # băm/kiểm mật khẩu quản trị (ADMIN_PASSWORD_HASH)
+python-multipart  # FastAPI nhận multipart cho POST /api/admin/documents

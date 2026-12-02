@@ -170,6 +170,7 @@ class Pipeline:
     def _items(self, res) -> tuple[list[dict], dict]:
         """Mục context đã đánh số [1..n] (kèm phạm vi áp dụng, doc_id) và dict trích dẫn."""
         by_chunk = {c["chunk_id"]: c["payload"] for c in res.final}
+        score_of = {c["chunk_id"]: c.get("final_score") for c in res.final}
         items, cites = [], {}
         for k, it in enumerate(res.context.get("items", []), 1):
             pl = next((by_chunk[ch] for ch in it["children"] if ch in by_chunk), {})
@@ -179,7 +180,11 @@ class Pipeline:
                           "page_start": c["page_start"], "page_end": c["page_end"], "doc_type": pl.get("doc_type"),
                           "date": pl.get("issued_date") or pl.get("posted_date")})
             cites[k] = {"doc_id": c["doc_id"], "breadcrumb": c["breadcrumb"], "page_start": c["page_start"], "page_end": c["page_end"],
-                        "source_url": c["source_url"], "scope": scope, "excerpt": _excerpt(it["text"])}
+                        "source_url": c["source_url"], "scope": scope, "excerpt": _excerpt(it["text"]),
+                        # thêm cho tầng API (không ảnh hưởng hành vi): chunk, điểm fusion cao nhất của các chunk con, văn bản đầy đủ của mục context
+                        "chunk_id": it["children"][0] if it.get("children") else it["id"], "chunk_ids": list(it.get("children") or [it["id"]]),
+                        "score": max([s for s in (score_of.get(ch) for ch in it.get("children") or []) if s is not None], default=None),
+                        "full_text": it["text"]}
         return items, cites
 
     def gate_reason(self, res) -> str | None:
@@ -235,8 +240,9 @@ class Pipeline:
         return Plan(res, summary, items, cites, "generate", multi=multi, top_doc=top_doc, versions=versions, checks=checks)
 
     # ---------------------------------------------------------------- luồng chính
-    def answer(self, query: str, user_ctx: dict | None = None, config: str | None = None, mode: str | None = None) -> AnswerResult:
-        res = self._answer(query, user_ctx, config, mode)
+    def answer(self, query: str, user_ctx: dict | None = None, config: str | None = None, mode: str | None = None, on_phase=None) -> AnswerResult:
+        """on_phase(tên): gọi khi chuyển giai đoạn (retrieving | deciding | generating | checking); chỉ để báo tiến trình (SSE), không đổi hành vi."""
+        res = self._answer(query, user_ctx, config, mode, on_phase)
         self._log_metrics(query, res)
         return res
 
@@ -256,8 +262,16 @@ class Pipeline:
         with p.open("a", encoding="utf-8") as f:
             f.write(json.dumps(rec, ensure_ascii=False) + chr(10))
 
-    def _answer(self, query: str, user_ctx: dict | None = None, config: str | None = None, mode: str | None = None) -> AnswerResult:
+    def _answer(self, query: str, user_ctx: dict | None = None, config: str | None = None, mode: str | None = None, on_phase=None) -> AnswerResult:
         t_all = time.perf_counter()
+
+        def phase(name: str) -> None:
+            if on_phase:
+                try:
+                    on_phase(name)
+                except Exception:  # noqa: BLE001  (lỗi báo tiến trình không được làm hỏng câu trả lời)
+                    pass
+
         cfg, base = self.cfg, self._base(query)
         timings: dict[str, float] = {}
         calls: list = []
@@ -271,6 +285,7 @@ class Pipeline:
                                     checks={"personal_info": why}, usage=self._usage([]), timings=timings, **base)
 
         # retrieval + (b) cổng độ liên quan + (c) đa phiên bản
+        phase("retrieving")
         t = time.perf_counter()
         pl = self.plan(query, user_ctx, config, mode)
         timings["retrieve"] = round(time.perf_counter() - t, 4)
@@ -293,6 +308,7 @@ class Pipeline:
         # (c') Quyết định đa phiên bản kiểu v5_json_quote: gọi riêng (JSON strict + trích dẫn nguyên văn), rồi mới sinh câu trả lời bình thường
         decide_text = pl.decide_versions
         if pl.decide_versions and cfg.get("version_decision", "v4_text") == "v5_json_quote":
+            phase("deciding")
             td = time.perf_counter()
             dr = self.llm.chat(P.build_messages_decision(query, items, user_ctx), "v5_decision", response_format=P.DECISION_V5_SCHEMA,
                                max_tokens=int(cfg.get("version_decision_max_tokens", P.DECISION_V5_MAX_TOKENS)))
@@ -323,6 +339,7 @@ class Pipeline:
                                    decide_versions=decide_text)
         pp = P.get_prompt(base["prompt_version"])
         context_text = "\n".join(f"{P.header(i, pp.get('pages', False), pp.get('meta', False))}\n{i['text']}" for i in items)  # gồm tiêu đề (khóa, ngày, trang) đã đưa vào prompt
+        phase("deciding" if decide_text else "generating")
         t = time.perf_counter()
         r = self.llm.chat(messages, base["prompt_version"])
         calls.append(r)
@@ -357,6 +374,7 @@ class Pipeline:
             return refuse(P.MSG_LOW_SCORE.format(contact=self.contact_for(query)), "not_in_context")
 
         # Hậu kiểm + sinh lại tối đa max_regenerations lần
+        phase("checking")
         n = len(items)
         regens = 0
         while True:
@@ -445,8 +463,8 @@ class Pipeline:
 _default: Pipeline | None = None
 
 
-def answer(query: str, user_ctx: dict | None = None, config: str | None = None, mode: str | None = None) -> AnswerResult:
+def answer(query: str, user_ctx: dict | None = None, config: str | None = None, mode: str | None = None, on_phase=None) -> AnswerResult:
     global _default
     if _default is None:
         _default = Pipeline()
-    return _default.answer(query, user_ctx, config, mode)
+    return _default.answer(query, user_ctx, config, mode, on_phase)
