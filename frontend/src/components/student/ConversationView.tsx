@@ -10,12 +10,21 @@ import { QuestionComposer } from "@/components/student/QuestionComposer";
 import { SourcePanel } from "@/components/student/SourcePanel";
 import { Button } from "@/components/ui/Button";
 import { Dialog } from "@/components/ui/Dialog";
+import { Input } from "@/components/ui/Input";
 import { useToast } from "@/components/ui/Toast";
-import { getOrCreateSessionId } from "@/lib/storage";
-import type { AnswerMessage } from "@/lib/types";
-import { chatStream, deleteConversation, getConversation } from "@/services/chat.service";
+import { getKhoa, getOrCreateSessionId, setKhoa } from "@/lib/storage";
+import type { AnswerMessage, ClarifyOption } from "@/lib/types";
+import { USE_MOCK, errorMessage, isAbortError, NETWORK_ERROR_MESSAGE } from "@/services/api";
+import {
+  chatStream,
+  clearDraft,
+  deleteConversation,
+  getConversation,
+  getDraftQuestion,
+  isDraftId,
+} from "@/services/chat.service";
 
-type LoadState = "loading" | "ready" | "not_found";
+type LoadState = "loading" | "ready" | "not_found" | "load_error";
 
 function firstSelection(message: AnswerMessage | undefined): Selection | null {
   if (!message || message.status !== "ok" || message.citations.length === 0) return null;
@@ -35,6 +44,14 @@ export function ConversationView({ conversationId }: { conversationId: string })
   const [inputError, setInputError] = useState<string | undefined>();
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [khoa, setKhoaState] = useState<number | null>(null);
+  const [khoaOpen, setKhoaOpen] = useState(false);
+  const [khoaInput, setKhoaInput] = useState("");
+  const [khoaError, setKhoaError] = useState<string | undefined>();
+  const [reloadKey, setReloadKey] = useState(0);
+  // Id thật của hội thoại; với hội thoại mới ("new-…") chỉ có sau khi backend trả lời câu đầu.
+  const idRef = useRef(conversationId);
+  const inFlightRef = useRef(false);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -42,62 +59,115 @@ export function ConversationView({ conversationId }: { conversationId: string })
   const scrolledOnce = useRef(false);
 
   const send = useCallback(
-    async (question: string) => {
+    async (question: string, khoaOverride?: number) => {
       abortRef.current?.abort();
       const controller = new AbortController();
       abortRef.current = controller;
-      setPending({ question, status: "loading", streamText: "" });
+      inFlightRef.current = true;
+      const currentId = idRef.current;
+      const draft = isDraftId(currentId);
+      const useKhoa = khoaOverride ?? (draft ? null : getKhoa(currentId)) ?? undefined;
+      setPending({ question, status: "loading", streamText: "", khoa: useKhoa });
       try {
         const message = await chatStream(
-          { session_id: getOrCreateSessionId(), conversation_id: conversationId, question },
+          {
+            session_id: getOrCreateSessionId(),
+            conversation_id: draft ? undefined : currentId,
+            question,
+            user_ctx: useKhoa ? { khoa: useKhoa } : undefined,
+          },
           {
             signal: controller.signal,
+            onStatus: (phase) => setPending((p) => (p ? { ...p, phase } : p)),
             onDelta: (text) =>
               setPending((p) =>
                 p ? { ...p, status: "streaming", streamText: p.streamText + text } : p,
               ),
           },
         );
+        const realId = message.conversation_id;
+        if (useKhoa) {
+          setKhoa(realId, useKhoa);
+          setKhoaState(useKhoa);
+        }
+        if (draft) {
+          clearDraft(currentId);
+          idRef.current = realId;
+          // Đổi URL mà không tải lại trang (giữ nguyên câu trả lời đang hiển thị);
+          // chỉ khi người dùng còn đang ở đúng trang này.
+          if (window.location.pathname === `/c/${currentId}`) {
+            window.history.replaceState(null, "", `/c/${realId}`);
+          }
+        }
         setMessages((prev) => [...prev, message]);
         setPending(null);
         const next = firstSelection(message);
         if (next) setSelection(next);
       } catch (error) {
-        if (controller.signal.aborted || (error instanceof DOMException && error.name === "AbortError")) {
-          return;
-        }
-        setPending({ question, status: "error", streamText: "" });
-        toast.error(
-          "Không gửi được câu hỏi",
-          "Mất kết nối tới máy chủ. Bấm “Thử lại” trong khung chat.",
-        );
+        if (controller.signal.aborted || isAbortError(error)) return;
+        const text = errorMessage(error, NETWORK_ERROR_MESSAGE);
+        setPending({ question, status: "error", streamText: "", errorText: text, khoa: useKhoa });
+        toast.error("Không gửi được câu hỏi", text);
+      } finally {
+        if (abortRef.current === controller) inFlightRef.current = false;
       }
     },
-    [conversationId, toast],
+    [toast],
   );
 
-  // Tải hội thoại; nếu còn câu hỏi chờ (từ màn 1) thì tự gửi.
+  // Tải hội thoại; hội thoại mới từ màn 1 (hoặc câu hỏi chờ ở mock) thì tự gửi.
   useEffect(() => {
     let cancelled = false;
-    getConversation(conversationId, getOrCreateSessionId()).then((conversation) => {
-      if (cancelled) return;
-      if (!conversation) {
-        setLoadState("not_found");
+    const currentId = idRef.current;
+
+    async function load() {
+      // Nhường một nhịp: nếu effect bị hủy ngay (StrictMode ở dev) thì không gửi gì.
+      await Promise.resolve();
+      // Đang chờ câu trả lời (trang vừa bị ẩn rồi hiện lại): không tải lại, không gửi lại.
+      if (cancelled || inFlightRef.current) return;
+      if (isDraftId(currentId)) {
+        const question = getDraftQuestion(currentId);
+        if (cancelled) return;
+        if (!question) {
+          setLoadState("not_found");
+          return;
+        }
+        setTitle(question.slice(0, 60));
+        setLoadState("ready");
+        void send(question);
         return;
       }
-      setTitle(conversation.title);
-      setMessages(conversation.messages);
-      setSelection(firstSelection([...conversation.messages].reverse().find(
-        (m) => m.status === "ok" && m.citations.length > 0,
-      )));
-      setLoadState("ready");
-      if (conversation.pending_question) void send(conversation.pending_question);
-    });
+      try {
+        const conversation = await getConversation(currentId, getOrCreateSessionId());
+        if (cancelled) return;
+        if (!conversation) {
+          setLoadState("not_found");
+          return;
+        }
+        setTitle(conversation.title);
+        setMessages(conversation.messages);
+        setPending(null);
+        setKhoaState(getKhoa(currentId));
+        setSelection(
+          firstSelection(
+            [...conversation.messages]
+              .reverse()
+              .find((m) => m.status === "ok" && m.citations.length > 0),
+          ),
+        );
+        setLoadState("ready");
+        if (conversation.pending_question) void send(conversation.pending_question);
+      } catch {
+        if (!cancelled) setLoadState("load_error");
+      }
+    }
+
+    void load();
+    // Không hủy request đang chạy khi rời trang: backend vẫn xử lý, hủy rồi gửi lại sẽ tạo trùng.
     return () => {
       cancelled = true;
-      abortRef.current?.abort();
     };
-  }, [conversationId, send]);
+  }, [conversationId, reloadKey, send]);
 
   // Cuộn xuống cuối khi có tin nhắn / trạng thái mới (không cuộn ở lần hiển thị đầu).
   const streamLength = pending?.streamText.length ?? 0;
@@ -140,15 +210,42 @@ export function ConversationView({ conversationId }: { conversationId: string })
     toast.info("Đã điền câu hỏi gợi ý", "Bấm nút gửi để hỏi tiếp trong cuộc trò chuyện này.");
   }
 
+  const handleClarify = useCallback(
+    (question: string, option: ClarifyOption) => void send(question, option.value),
+    [send],
+  );
+
+  // Các lựa chọn khóa gần nhất mà backend đã hỏi (dùng làm gợi ý trong hộp thoại đổi khóa).
+  const khoaOptions =
+    [...messages].reverse().find((m) => m.status === "need_khoa")?.clarify?.options ?? [];
+
+  function saveKhoa(value: number) {
+    setKhoa(idRef.current, value);
+    setKhoaState(value);
+    setKhoaOpen(false);
+    toast.info("Đã đổi khóa", `Các câu hỏi tiếp theo sẽ trả lời theo khóa ${value}.`);
+  }
+
+  function handleSaveKhoa() {
+    const value = Number(khoaInput);
+    if (!Number.isInteger(value) || value < 20 || value > 60) {
+      setKhoaError("Nhập số khóa từ 20 đến 60, ví dụ 38.");
+      return;
+    }
+    saveKhoa(value);
+  }
+
   async function handleDelete() {
     setDeleting(true);
+    abortRef.current?.abort();
+    inFlightRef.current = false;
     try {
-      await deleteConversation(conversationId);
+      await deleteConversation(idRef.current, getOrCreateSessionId());
       setDeleteOpen(false);
       toast.success("Đã xóa hội thoại", `“${title}” đã được xóa khỏi lịch sử.`);
       router.push("/");
-    } catch {
-      toast.error("Không xóa được hội thoại", "Vui lòng thử lại.");
+    } catch (error) {
+      toast.error("Không xóa được hội thoại", errorMessage(error, "Vui lòng thử lại."));
       setDeleting(false);
     }
   }
@@ -157,7 +254,13 @@ export function ConversationView({ conversationId }: { conversationId: string })
     if (!selection) return null;
     const message = messages.find((m) => m.message_id === selection.messageId);
     const citation = message?.citations.find((c) => c.n === selection.n) ?? null;
-    return citation && message ? { citation, total: message.citations.length } : null;
+    return citation && message
+      ? {
+          citation,
+          total: message.citations.length,
+          position: message.citations.indexOf(citation) + 1,
+        }
+      : null;
   }, [messages, selection]);
 
   const latestSourceCount = useMemo(() => {
@@ -173,12 +276,29 @@ export function ConversationView({ conversationId }: { conversationId: string })
     );
   }
 
+  if (loadState === "load_error") {
+    return (
+      <div role="alert" className="mx-auto flex w-full max-w-chat flex-col items-start gap-4 px-6 py-14">
+        <h1 className="text-h1 text-text-primary">Không tải được cuộc trò chuyện</h1>
+        <p className="text-body text-text-secondary">{NETWORK_ERROR_MESSAGE}</p>
+        <Button
+          onClick={() => {
+            setLoadState("loading");
+            setReloadKey((k) => k + 1);
+          }}
+        >
+          Thử lại
+        </Button>
+      </div>
+    );
+  }
+
   if (loadState === "not_found") {
     return (
       <div className="mx-auto flex w-full max-w-chat flex-col items-start gap-4 px-6 py-14">
         <h1 className="text-h1 text-text-primary">Không tìm thấy cuộc trò chuyện</h1>
         <p className="text-body text-text-secondary">
-          Cuộc trò chuyện này không còn trong lịch sử của trình duyệt (có thể đã bị xóa).
+          Cuộc trò chuyện này không còn trong lịch sử (có thể đã bị xóa).
         </p>
         <Link
           href="/"
@@ -201,6 +321,22 @@ export function ConversationView({ conversationId }: { conversationId: string })
                 ? `Câu trả lời dựa trên ${latestSourceCount} nguồn từ văn bản của trường`
                 : "Câu trả lời luôn kèm nguồn trích dẫn từ văn bản của trường"}
             </p>
+            {!USE_MOCK && khoa ? (
+              <p className="mt-1 flex flex-wrap items-center gap-2 text-caption text-text-secondary">
+                Đang trả lời theo khóa {khoa}
+                <button
+                  type="button"
+                  className="cursor-pointer font-medium text-brand-navy underline"
+                  onClick={() => {
+                    setKhoaInput(String(khoa));
+                    setKhoaError(undefined);
+                    setKhoaOpen(true);
+                  }}
+                >
+                  Đổi khóa
+                </button>
+              </p>
+            ) : null}
           </div>
           <Button
             variant="secondary"
@@ -222,7 +358,8 @@ export function ConversationView({ conversationId }: { conversationId: string })
               onSelectCitation={handleSelectCitation}
               onReplaceMessage={handleReplaceMessage}
               onRelatedClick={handleRelatedClick}
-              onRetry={() => pending && void send(pending.question)}
+              onRetry={() => pending && void send(pending.question, pending.khoa)}
+              onClarify={handleClarify}
             />
             <div ref={bottomRef} />
           </div>
@@ -253,7 +390,46 @@ export function ConversationView({ conversationId }: { conversationId: string })
       <SourcePanel
         citation={selectedCitation?.citation ?? null}
         total={selectedCitation?.total ?? 0}
+        position={selectedCitation?.position ?? 0}
       />
+
+      <Dialog
+        open={khoaOpen}
+        onOpenChange={setKhoaOpen}
+        title="Đổi khóa"
+        description="Một số quy định khác nhau theo khóa. Khóa mới áp dụng cho các câu hỏi tiếp theo."
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setKhoaOpen(false)}>
+              Hủy
+            </Button>
+            <Button onClick={handleSaveKhoa}>Lưu</Button>
+          </>
+        }
+      >
+        {khoaOptions.length > 0 ? (
+          <div role="group" aria-label="Chọn nhanh khóa" className="mb-4 flex flex-wrap gap-2">
+            {khoaOptions.map((o) => (
+              <Button key={o.value} variant="secondary" size="sm" onClick={() => saveKhoa(o.value)}>
+                {o.label}
+              </Button>
+            ))}
+          </div>
+        ) : null}
+        <Input
+          label="Khóa của bạn"
+          type="number"
+          inputMode="numeric"
+          min={20}
+          max={60}
+          value={khoaInput}
+          error={khoaError}
+          onChange={(e) => {
+            setKhoaInput(e.target.value);
+            setKhoaError(undefined);
+          }}
+        />
+      </Dialog>
 
       <Dialog
         open={deleteOpen}

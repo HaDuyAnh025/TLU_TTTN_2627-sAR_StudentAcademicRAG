@@ -24,9 +24,13 @@ export function SidebarAdmin() {
   useEffect(() => {
     let cancelled = false;
     function refresh() {
-      listFeedback("all").then((res) => {
-        if (!cancelled) setUnhandled(res.unhandled_wrong_count);
-      });
+      listFeedback("all")
+        .then((res) => {
+          if (!cancelled) setUnhandled(res.unhandled_wrong_count);
+        })
+        .catch(() => {
+          // 401 đã được xử lý trong service; lỗi khác chỉ làm badge không cập nhật.
+        });
     }
     refresh();
     const unsubscribe = subscribeAdminData(refresh);

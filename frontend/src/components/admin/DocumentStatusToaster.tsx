@@ -3,6 +3,7 @@
 import { useEffect, useRef } from "react";
 import { useToast } from "@/components/ui/Toast";
 import type { DocumentRow } from "@/lib/types";
+import { USE_MOCK } from "@/services/api";
 import { listDocuments, subscribeAdminData } from "@/services/admin.service";
 
 /**
@@ -14,6 +15,7 @@ export function DocumentStatusToaster() {
   const previous = useRef<Map<string, DocumentRow> | null>(null);
 
   useEffect(() => {
+    if (!USE_MOCK) return;
     let cancelled = false;
 
     function check() {

@@ -15,8 +15,7 @@ import { QuestionComposer } from "@/components/student/QuestionComposer";
 import { useToast } from "@/components/ui/Toast";
 import { SUGGESTED_QUESTION_GROUPS } from "@/lib/constants";
 import type { SuggestedGroupIcon } from "@/lib/constants";
-import { getOrCreateSessionId } from "@/lib/storage";
-import { createConversation } from "@/services/chat.service";
+import { startConversation } from "@/services/chat.service";
 
 const GROUP_ICONS: Record<SuggestedGroupIcon, LucideIcon> = {
   "graduation-cap": GraduationCap,
@@ -46,8 +45,11 @@ export function WelcomeView() {
     setError(undefined);
     setBusy(true);
     try {
-      const conversation = await createConversation(trimmed, getOrCreateSessionId());
-      router.push(`/c/${conversation.conversation_id}`);
+      const id = await startConversation(trimmed);
+      router.push(`/c/${id}`);
+      // Cache Components giữ lại state của trang này: dọn ô hỏi cho lần quay lại sau.
+      setQuestion("");
+      setBusy(false);
     } catch {
       setBusy(false);
       toast.error("Không bắt đầu được cuộc trò chuyện", "Vui lòng thử lại.");

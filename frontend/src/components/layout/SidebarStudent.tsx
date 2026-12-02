@@ -37,11 +37,19 @@ export function SidebarStudent() {
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
+  const [loadFailed, setLoadFailed] = useState(false);
+
   const refresh = useCallback(() => {
-    listConversations(getOrCreateSessionId()).then((list) => {
-      setConversations(list);
-      setLoaded(true);
-    });
+    listConversations(getOrCreateSessionId())
+      .then((list) => {
+        setConversations(list);
+        setLoadFailed(false);
+        setLoaded(true);
+      })
+      .catch(() => {
+        setLoadFailed(true);
+        setLoaded(true);
+      });
   }, []);
 
   useEffect(() => {
@@ -127,7 +135,12 @@ export function SidebarStudent() {
         aria-label="Danh sách cuộc trò chuyện"
         className="min-h-0 max-h-[40vh] flex-1 overflow-y-auto px-4 pb-4 lg:max-h-none"
       >
-        {loaded && conversations.length === 0 ? (
+        {loadFailed ? (
+          <p role="alert" className="px-2 py-3 text-body-sm text-error-text">
+            Không tải được lịch sử trò chuyện. Kiểm tra máy chủ rồi tải lại trang.
+          </p>
+        ) : null}
+        {loaded && !loadFailed && conversations.length === 0 ? (
           <p className="px-2 py-3 text-body-sm text-text-muted">Chưa có cuộc trò chuyện nào.</p>
         ) : null}
         {loaded && conversations.length > 0 && groups.length === 0 ? (

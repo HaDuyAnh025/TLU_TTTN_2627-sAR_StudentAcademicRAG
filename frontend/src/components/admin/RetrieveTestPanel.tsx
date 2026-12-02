@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/Button";
 import { Textarea } from "@/components/ui/Input";
 import { useToast } from "@/components/ui/Toast";
 import type { RetrieveTestHit } from "@/lib/types";
+import { errorMessage } from "@/services/api";
 import { retrieveTest } from "@/services/admin.service";
 
 export interface RetrieveTestPanelProps {
@@ -20,6 +21,7 @@ export function RetrieveTestPanel({ docId }: RetrieveTestPanelProps) {
   const [running, setRunning] = useState(false);
   const [hits, setHits] = useState<RetrieveTestHit[] | null>(null);
   const [failure, setFailure] = useState<string | undefined>();
+  const [blocked, setBlocked] = useState(false);
 
   async function handleRun() {
     if (question.trim() === "") {
@@ -35,6 +37,7 @@ export function RetrieveTestPanel({ docId }: RetrieveTestPanelProps) {
         doc_id: onlyThisDoc ? docId : undefined,
       });
       setHits(res.items);
+      setBlocked(res.gate === "blocked");
       toast.info(
         "Đã chạy thử truy xuất",
         res.items.length > 0
@@ -43,10 +46,12 @@ export function RetrieveTestPanel({ docId }: RetrieveTestPanelProps) {
       );
     } catch (error) {
       setHits(null);
-      const message =
-        error instanceof Error ? error.message : "Không kết nối được tới Qdrant. Vui lòng thử lại.";
+      const message = errorMessage(
+        error,
+        error instanceof Error ? error.message : "Không kết nối được tới Qdrant. Vui lòng thử lại.",
+      );
       setFailure(message);
-      toast.error("Thử truy xuất thất bại", "Không kết nối được tới Qdrant.");
+      toast.error("Thử truy xuất thất bại", message);
     } finally {
       setRunning(false);
     }
@@ -61,7 +66,7 @@ export function RetrieveTestPanel({ docId }: RetrieveTestPanelProps) {
         Thử truy xuất
       </h2>
       <p className="mt-1 text-body-sm text-text-tertiary">
-        Nhập một câu hỏi để xem chunk nào được tìm thấy và xếp hạng lại.
+        Nhập một câu hỏi để xem chunk nào được tìm thấy và thứ hạng của chúng.
       </p>
 
       <div className="mt-4">
@@ -108,6 +113,12 @@ export function RetrieveTestPanel({ docId }: RetrieveTestPanelProps) {
         </div>
       ) : null}
 
+      {hits && blocked ? (
+        <p role="status" className="mt-4 rounded-lg bg-info-bg px-4 py-3 text-body-sm text-brand-navy">
+          Mức liên quan thấp: với câu hỏi này trợ lý sẽ trả lời “không tìm thấy nguồn phù hợp”.
+        </p>
+      ) : null}
+
       {hits ? (
         hits.length === 0 ? (
           <p className="mt-4 text-body-sm text-text-muted">Không tìm thấy chunk phù hợp.</p>
@@ -121,7 +132,7 @@ export function RetrieveTestPanel({ docId }: RetrieveTestPanelProps) {
                   </span>
                   <div className="min-w-0 flex-1">
                     <p className="text-caption text-text-muted">
-                      <span className="font-mono text-body-sm font-bold text-text-primary">
+                      <span className="break-all font-mono text-body-sm font-bold text-text-primary">
                         {hit.chunk_id}
                       </span>{" "}
                       · Trang {hit.page}

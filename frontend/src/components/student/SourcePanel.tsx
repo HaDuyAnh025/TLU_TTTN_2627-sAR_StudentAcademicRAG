@@ -5,17 +5,20 @@ import { useState } from "react";
 import { PdfViewerDialog } from "@/components/student/PdfViewerDialog";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
+import { cleanExcerpt, locSegments } from "@/lib/citation";
 import type { Citation } from "@/lib/types";
 
 export interface SourcePanelProps {
   citation: Citation | null;
   total: number;
+  /** Vị trí (từ 1) của nguồn trong danh sách; số [k] của backend có thể không liên tục. */
+  position: number;
 }
 
 const PANEL_CLASS =
   "w-full border-t border-border-default bg-bg-surface p-6 xl:h-screen xl:w-source-panel xl:shrink-0 xl:overflow-y-auto xl:border-l xl:border-t-0";
 
-export function SourcePanel({ citation, total }: SourcePanelProps) {
+export function SourcePanel({ citation, total, position }: SourcePanelProps) {
   const [pdfOpen, setPdfOpen] = useState(false);
 
   if (!citation) {
@@ -40,7 +43,9 @@ export function SourcePanel({ citation, total }: SourcePanelProps) {
     <aside aria-label="Nguồn trích dẫn" className={PANEL_CLASS}>
       <div className="flex items-center justify-between gap-3">
         <p className="text-overline uppercase text-text-label">
-          Nguồn {citation.n} / {total}
+          {citation.n === position
+            ? `Nguồn ${position} / ${total}`
+            : `Nguồn [${citation.n}] · ${position} / ${total}`}
         </p>
         <Badge tone="file">{isPdf ? "PDF" : "Trang web"}</Badge>
       </div>
@@ -56,7 +61,7 @@ export function SourcePanel({ citation, total }: SourcePanelProps) {
         <div>
           <dt className="text-caption-sm text-text-muted">Vị trí</dt>
           <dd className="mt-0.5 text-body-sm font-semibold text-text-primary">
-            {citation.loc ?? (isPdf ? "—" : "Trang web")}
+            {locSegments(citation.loc).join(" › ") || (isPdf ? "—" : "Trang web")}
           </dd>
         </div>
         <div>
@@ -71,8 +76,12 @@ export function SourcePanel({ citation, total }: SourcePanelProps) {
         Đoạn trích được dùng để trả lời
       </h3>
       <blockquote className="mt-2 rounded-lg border border-border-default bg-bg-surface p-4 text-body-sm leading-[1.7] text-text-secondary">
-        {citation.excerpt_before}
-        <mark className="rounded-xs bg-bg-highlight text-inherit">{citation.excerpt_highlight}</mark>
+        {cleanExcerpt(citation.excerpt_before)}{" "}
+        <mark className="rounded-xs bg-bg-highlight text-inherit">
+          {cleanExcerpt(citation.excerpt_highlight)}
+        </mark>
+        {/* Backend cắt đoạn tô ở 500 ký tự, có thể giữa chừng một từ: khi đó không chèn khoảng trắng. */}
+        {citation.excerpt_highlight.length >= 495 ? "" : " "}
         {citation.excerpt_after}
       </blockquote>
 
@@ -101,7 +110,7 @@ export function SourcePanel({ citation, total }: SourcePanelProps) {
       </div>
 
       <p className="mt-6 text-caption text-text-muted">
-        Đoạn văn này được hệ thống truy xuất từ kho tài liệu và xếp hạng lại là liên quan nhất tới
+        Đoạn văn này được hệ thống truy xuất từ kho tài liệu theo mức liên quan tới
         câu hỏi. Phần tô màu là nội dung trợ lý đã dùng.
       </p>
     </aside>
