@@ -50,6 +50,8 @@ def evaluate_rows(samples, cfg):
     from ragas.llms import LangchainLLMWrapper
     from ragas.metrics import AnswerRelevancy, ContextPrecision, ContextRecall, Faithfulness
     from ragas.run_config import RunConfig
+    from rag.ingestion.vlm_ocr import _load_env
+    _load_env()   # nạp OPENAI_API_KEY từ .env (không in khóa)
     llm = LangchainLLMWrapper(ChatOpenAI(model=cfg["model"], temperature=0, max_retries=5, timeout=120), bypass_n=True)
     emb = LangchainEmbeddingsWrapper(OpenAIEmbeddings(model=EMB_MODEL))
     res = evaluate(EvaluationDataset.from_list(samples), metrics=[Faithfulness(), AnswerRelevancy(strictness=3), ContextPrecision(), ContextRecall()],
