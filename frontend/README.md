@@ -115,4 +115,4 @@ frontend/
 - **Tải lên chỉ gửi tên và dung lượng file:** `AddDocumentForm` chưa gửi đối tượng `File`; cần `multipart/form-data` cho `POST /api/admin/documents`.
 - **Xem PDF:** `PdfViewerDialog` hiển thị đoạn trích của citation như "nội dung trang"; PLAN dự kiến endpoint trả `PdfPagePreview`.
 - **Chưa có:** gửi `session_id` (service nhận nhưng bỏ qua), xử lý 401/hết hạn JWT (`AdminAuthGuard` chỉ kiểm tra có token), stream SSE thật (mock giả lập `onDelta`), `regenerate` không stream.
-- **Nội dung cứng trong giao diện:** 4 nhóm / 12 câu hỏi gợi ý và 12 `doc_type` ở `lib/constants.ts`; dòng "Dữ liệu tra cứu: … thanglong.edu.vn" ở `WelcomeView`; ghi chú "top-10 … bge-reranker-v2-m3" ở `RetrieveTestPanel`; chữ "Chương 5" trong toast bộ test.
+- **Nội dung cứng trong giao diện:** 4 nhóm / 12 câu hỏi gợi ý và 12 `doc_type` ở `lib/constants.ts`; dòng "Dữ liệu tra cứu: … thanglong.edu.vn" ở `WelcomeView`; ghi chú cách xếp hạng (hybrid RRF, không rerank) ở `RetrieveTestPanel`; chữ "Chương 5" trong toast bộ test.

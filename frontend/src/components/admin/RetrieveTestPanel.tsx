@@ -130,25 +130,6 @@ export function RetrieveTestPanel({ docId }: RetrieveTestPanelProps) {
                     <p className="mt-1 whitespace-pre-line text-body-sm text-text-secondary">
                       {hit.excerpt}
                     </p>
-                    <div className="mt-2 flex items-center gap-3 text-caption text-text-muted">
-                      <span>Rerank</span>
-                      <div
-                        role="meter"
-                        aria-label="Điểm rerank"
-                        aria-valuemin={0}
-                        aria-valuemax={1}
-                        aria-valuenow={hit.rerank_score}
-                        className="h-1.5 flex-1 overflow-hidden rounded-full bg-border-default"
-                      >
-                        <div
-                          className="h-full rounded-full bg-brand-navy"
-                          style={{ width: `${Math.round(hit.rerank_score * 100)}%` }}
-                        />
-                      </div>
-                      <span className="font-semibold tabular-nums text-text-primary">
-                        {hit.rerank_score.toFixed(2)}
-                      </span>
-                    </div>
                   </div>
                 </div>
               </li>
@@ -158,7 +139,7 @@ export function RetrieveTestPanel({ docId }: RetrieveTestPanelProps) {
       ) : null}
 
       <p className="mt-4 text-caption text-text-muted">
-        Lấy top-10 từ Qdrant, rerank bằng bge-reranker-v2-m3, giữ lại 3 chunk đầu để đưa vào LLM.
+        Số thứ tự là thứ hạng truy xuất (kết hợp dense và BM25 bằng RRF, không rerank).
       </p>
     </aside>
   );

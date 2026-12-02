@@ -278,8 +278,7 @@ export function FeedbackManager() {
                           {chunk.doc_title}
                         </span>
                         <span className="block text-caption-sm text-text-muted">
-                          <span className="font-mono">{chunk.chunk_id}</span> · Trang {chunk.page} ·
-                          rerank {chunk.rerank_score.toFixed(2)}
+                          <span className="font-mono">{chunk.chunk_id}</span> · Trang {chunk.page}
                         </span>
                       </span>
                       <ChevronRight size={16} aria-hidden="true" className="shrink-0 text-text-muted" />
