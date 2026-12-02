@@ -54,10 +54,13 @@ class Store:
         if self.path != ":memory:":
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
-        self.db = sqlite3.connect(self.path, check_same_thread=False)
+        self.db = sqlite3.connect(self.path, check_same_thread=False, timeout=30)   # một kết nối, mọi thao tác đi qua self._lock
         self.db.row_factory = sqlite3.Row
         with self._lock:
+            self.db.execute("PRAGMA journal_mode=WAL")
             self.db.executescript(SCHEMA)
+            if "user_ctx_json" not in {r["name"] for r in self.db.execute("PRAGMA table_info(messages)").fetchall()}:
+                self.db.execute("ALTER TABLE messages ADD COLUMN user_ctx_json TEXT")   # DB tạo trước khi có cột này
             self.db.commit()
 
     # ------------------------------------------------------------------ nội bộ
@@ -104,11 +107,11 @@ class Store:
 
     # ------------------------------------------------------------------ tin nhắn
     def add_message(self, cid: str, question: str, answer: str, citations: list, status: str, reason: str | None, clarify: dict | None,
-                    retrieval_meta: dict | None, usage: dict | None) -> dict:
+                    retrieval_meta: dict | None, usage: dict | None, user_ctx: dict | None = None) -> dict:
         mid, t = new_id("msg"), now_iso()
-        self._x("INSERT INTO messages(id,conversation_id,question,answer,citations_json,status,reason,clarify_json,retrieval_meta_json,usage_json,created_at)"
-                " VALUES(?,?,?,?,?,?,?,?,?,?,?)", (mid, cid, question, answer, json.dumps(citations, ensure_ascii=False), status, reason, _j(clarify),
-                                                   _j(retrieval_meta), _j(usage), t))
+        self._x("INSERT INTO messages(id,conversation_id,question,answer,citations_json,status,reason,clarify_json,retrieval_meta_json,usage_json,created_at,user_ctx_json)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", (mid, cid, question, answer, json.dumps(citations, ensure_ascii=False), status, reason, _j(clarify),
+                                                     _j(retrieval_meta), _j(usage), t, _j(user_ctx or {})))
         self.touch_conversation(cid)
         return self._msg(self._q("SELECT * FROM messages WHERE id=?", (mid,))[0])
 
@@ -116,7 +119,8 @@ class Store:
     def _msg(r) -> dict:
         return {"message_id": r["id"], "conversation_id": r["conversation_id"], "question": r["question"], "answer": r["answer"],
                 "citations": json.loads(r["citations_json"] or "[]"), "status": r["status"], "reason": r["reason"], "clarify": _l(r["clarify_json"]),
-                "retrieval_meta": _l(r["retrieval_meta_json"]), "usage": _l(r["usage_json"]), "created_at": r["created_at"], "replaced_by": r["replaced_by"]}
+                "retrieval_meta": _l(r["retrieval_meta_json"]), "usage": _l(r["usage_json"]), "created_at": r["created_at"], "replaced_by": r["replaced_by"],
+                "user_ctx": _l(r["user_ctx_json"]) or {}}
 
     def list_messages(self, cid: str, include_replaced: bool = False) -> list[dict]:
         sql = "SELECT * FROM messages WHERE conversation_id=?" + ("" if include_replaced else " AND replaced_by IS NULL") + " ORDER BY created_at, rowid"
@@ -148,15 +152,16 @@ class Store:
 
     # ------------------------------------------------------------------ phản hồi
     def upsert_feedback(self, message_id: str, session_id: str, vote: str, reason: str | None, note: str | None) -> dict:
-        old = self._q("SELECT id FROM feedback WHERE message_id=? AND session_id=?", (message_id, session_id))
-        if old:
-            fid = old[0]["id"]
-            self._x("UPDATE feedback SET vote=?, reason=?, note=?, created_at=?, handled=0 WHERE id=?", (vote, reason, note, now_iso(), fid))
-        else:
-            fid = new_id("fb")
-            self._x("INSERT INTO feedback(id,message_id,session_id,vote,reason,note,created_at) VALUES(?,?,?,?,?,?,?)",
-                    (fid, message_id, session_id, vote, reason, note, now_iso()))
-        return self.get_feedback(fid)
+        with self._lock:
+            old = self._q("SELECT id FROM feedback WHERE message_id=? AND session_id=?", (message_id, session_id))
+            if old:
+                fid = old[0]["id"]
+                self._x("UPDATE feedback SET vote=?, reason=?, note=?, created_at=?, handled=0 WHERE id=?", (vote, reason, note, now_iso(), fid))
+            else:
+                fid = new_id("fb")
+                self._x("INSERT INTO feedback(id,message_id,session_id,vote,reason,note,created_at) VALUES(?,?,?,?,?,?,?)",
+                        (fid, message_id, session_id, vote, reason, note, now_iso()))
+            return self.get_feedback(fid)
 
     def get_feedback(self, fid: str) -> dict | None:
         r = self._q("SELECT * FROM feedback WHERE id=?", (fid,))
@@ -175,12 +180,13 @@ class Store:
         return [self._fb(r) for r in self._q("SELECT * FROM feedback ORDER BY created_at DESC, rowid DESC")]
 
     def update_feedback(self, fid: str, handled: bool | None, in_test_set: bool | None) -> dict | None:
-        cur = self.get_feedback(fid)
-        if not cur:
-            return None
-        self._x("UPDATE feedback SET handled=?, in_test_set=? WHERE id=?",
-                (int(cur["handled"] if handled is None else handled), int(cur["in_test_set"] if in_test_set is None else in_test_set), fid))
-        return self.get_feedback(fid)
+        with self._lock:
+            cur = self.get_feedback(fid)
+            if not cur:
+                return None
+            self._x("UPDATE feedback SET handled=?, in_test_set=? WHERE id=?",
+                    (int(cur["handled"] if handled is None else handled), int(cur["in_test_set"] if in_test_set is None else in_test_set), fid))
+            return self.get_feedback(fid)
 
     # ------------------------------------------------------------------ hàng chờ tải lên
     def add_upload(self, file_path: str | None, url: str | None, title: str, category: str, effective_date: str | None, replace_existing: bool,
@@ -203,10 +209,11 @@ class Store:
         return [self._up(r) for r in self._q("SELECT * FROM upload_queue ORDER BY created_at DESC, rowid DESC")]
 
     def delete_upload(self, uid: str) -> dict | None:
-        u = self.get_upload(uid)
-        if u:
-            self._x("DELETE FROM upload_queue WHERE id=?", (uid,))
-        return u
+        with self._lock:
+            u = self.get_upload(uid)
+            if u:
+                self._x("DELETE FROM upload_queue WHERE id=?", (uid,))
+            return u
 
 
 class RateLimiter:

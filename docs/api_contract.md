@@ -19,13 +19,15 @@ interface AnswerMessage {
   reason?: 'low_score' | 'not_in_context' | 'personal_info' | 'quote_not_in_context';   // (mở rộng) khi status = 'no_source'
   clarify?: { prompt: string; options: { label: string; khoa_tu: number | null; khoa_den: number | null; value: number }[] };  // (mở rộng) khi status = 'need_khoa'
   related_questions?: string[];                                    // (mở rộng) luôn []
+  user_ctx: UserCtx;                                               // (mở rộng) ngữ cảnh đã dùng cho câu này; {} nếu không có
   feedback?: { vote: 'up' | 'down'; reason?: FeedbackReason; note?: string };
 }
 type FeedbackReason = 'wrong_info' | 'irrelevant_source' | 'missing_info' | 'outdated' | 'other';
 interface FeedbackIn { message_id: string; session_id: string; vote: 'up' | 'down'; reason?: FeedbackReason; note?: string }
 interface FeedbackOut { feedback_id: string; status: 'received' }
 interface ConversationSummary { conversation_id: string; title: string; updated_at: string }
-interface ConversationDetail { conversation_id: string; title: string; messages: AnswerMessage[] }
+interface ConversationDetail { conversation_id: string; title: string; user_ctx: UserCtx; messages: AnswerMessage[] }  // user_ctx (mở rộng): ngữ cảnh đang lưu cho hội thoại
+interface UserCtx { khoa?: number; bac_dao_tao?: string }
 ```
 
 `DocumentRow`, `DocumentDetail`, `Chunk`, `RetrieveTestHit`, `AdminFeedbackItem`, `FeedbackStats`, `DocumentListResponse`, `ChunkListResponse`, `AdminFeedbackList` đúng như `frontend/src/lib/types.ts`.
@@ -39,7 +41,7 @@ Quy ước ánh xạ hành vi pipeline → `status`: `answer`/`multi_version` �
 
 | Endpoint | Ghi chú |
 |---|---|
-| `POST /api/chat` `{session_id, conversation_id?, question, user_ctx?}` → `AnswerMessage` | `user_ctx?: {khoa?: number, bac_dao_tao?: string}` **(mở rộng)**. Không có `conversation_id` → tạo hội thoại mới (title = câu hỏi cắt 60 ký tự). Khóa trong `user_ctx` được lưu vào hội thoại, các câu sau tự dùng. Header `Accept: text/event-stream` → SSE (xem dưới), ngược lại JSON |
+| `POST /api/chat` `{session_id, conversation_id?, question, user_ctx?}` → `AnswerMessage` | `user_ctx?: {khoa?: number, bac_dao_tao?: string}` **(mở rộng)**. Không có `conversation_id` → tạo hội thoại mới (title = câu hỏi cắt ở ranh giới từ, ≤ 60 ký tự kể cả "…" khi bị cắt). Khóa trong `user_ctx` được lưu vào hội thoại, các câu sau tự dùng và được trả lại trong `user_ctx` (khóa chỉ nhắc trong nội dung câu hỏi không được lưu; tin nhắn tạo trước khi có trường này trả `{}`). Header `Accept: text/event-stream` → SSE (xem dưới), ngược lại JSON |
 | `GET /api/conversations?session_id=` → `ConversationSummary[]` | mới nhất trước |
 | `GET /api/conversations/{id}?session_id=` → `ConversationDetail` | **(mở rộng)** SPEC chưa ghi. Không kèm tin nhắn đã bị thay thế bởi "tạo lại" |
 | `DELETE /api/conversations/{id}?session_id=` | xóa mềm; session khác → 404 |
@@ -65,15 +67,15 @@ Các event (`event:` + `data:` JSON): `status` `{phase: retrieving|deciding|gene
 | `GET /api/admin/documents?q&category&status` → `{items, stats, total}` | dựng từ `doc_meta` (in_scope) + chunk C2 + hàng chờ upload; `total` không phụ thuộc bộ lọc |
 | `GET /api/admin/documents/{id}` → `DocumentDetail` | **(mở rộng)** |
 | `GET /api/admin/documents/{id}/status`, `GET .../chunks?type&q&page&cursor&limit` | `cursor` là vị trí bắt đầu (chuỗi số); `page` lọc theo số trang |
-| `POST /api/admin/documents` (multipart `file` + `title, category, effective_date, replace_existing` hoặc JSON `{url, ...}`) → `DocumentRow` | **chỉ xếp hàng** vào `data/uploads_pending/` + `upload_queue` (status `processing`, step 1), KHÔNG chunk/index. ≤ 25 MB; pdf/docx/png/jpg. `error_message` ghi chú chờ pipeline offline |
+| `POST /api/admin/documents` (multipart `file` + `title, category, effective_date, replace_existing` hoặc JSON `{url, ...}`) → `DocumentRow` | **chỉ xếp hàng** vào `data/uploads_pending/` + `upload_queue` (status `processing`, step 1), KHÔNG chunk/index. ≤ 25 MB; pdf/docx/png/jpg (`type` chỉ có `PDF`/`Web`/`Ảnh` theo SPEC nên docx hiện là `PDF`). `error_message` ghi chú chờ pipeline offline |
 | `POST /api/admin/documents/{id}/reindex`, `DELETE /api/admin/documents/{id}` | `409 frozen_index` (kho đóng băng). Ngoại lệ: `DELETE` một mục còn trong hàng chờ (`up_*`) xóa được |
 | `POST /api/admin/retrieve-test` `{question, doc_id?}` → `{items: RetrieveTestHit[], max_dense_cosine, max_bm25, gate: 'pass'\|'blocked', gate_reason}` | c2 + hybrid; `gate*` là **(mở rộng)**; `excerpt` ≤ 500 ký tự |
 | `GET /api/admin/feedback?tab=all\|down\|up\|unhandled` → `{items, stats, unhandled_wrong_count}` | `unhandled` = đánh giá Sai chưa xử lý |
 | `PATCH /api/admin/feedback/{id}` `{handled?, in_test_set?}` → `AdminFeedbackItem` | `in_test_set: false→true` ghi thêm một dòng vào `data/eval/feedback_candidates.jsonl` (KHÔNG đụng `questions.jsonl`) |
-| `GET /api/admin/feedback/export.csv` | UTF-8 có BOM |
+| `GET /api/admin/feedback/export.csv` | UTF-8 có BOM; cột `chunk_da_dung` chỉ gồm `tên tài liệu / trang N` (không điểm, không chunk_id) |
 
 ## 4. Mã lỗi
-Mọi lỗi của các endpoint trên là JSON `{code, message}` (tiếng Việt, không lộ stack trace/khóa). `/api/ask` giữ định dạng cũ `{detail}`.
+Mọi lỗi của các endpoint trên là JSON `{code, message}` (tiếng Việt, không lộ stack trace/khóa). `/api/ask` giữ định dạng cũ `{detail}`. Lỗi không lường trước ở bất kỳ endpoint nào khác cũng trả `500 internal_error` dạng JSON (có header CORS).
 
 | HTTP | code | Khi nào |
 |---|---|---|
@@ -123,6 +125,8 @@ curl -s $B/api/admin/feedback/export.csv -H "$H" -o feedback.csv
 ```
 
 ## 6. Lưu ý vận hành và khác biệt đã biết
+- Làm sạch dữ liệu ứng dụng trước demo: `python scripts/reset_app_db.py --yes` (sao lưu `app.db.bak-<ts>` rồi xóa hội thoại, tin nhắn, phản hồi, hàng chờ; không có `--yes` thì chỉ đếm).
+- SQLite (ứng dụng và cache embedding) chạy WAL, dùng được từ nhiều luồng; sao chép DB phải kèm file `-wal` hoặc dùng script trên.
 - Dữ liệu ứng dụng: SQLite `data/app/app.db` (bảng `conversations`, `messages`, `feedback`, `upload_queue`); nằm trong `data/` nên bị gitignore. Xóa hội thoại là xóa mềm.
 - Cổng từ chối của pipeline đóng băng (`dense < 0.4640 HOẶC bm25 < 18.04`) làm một số câu ngắn trong phạm vi bị trả `no_source/low_score` (ví dụ "Học phí học lại khóa 38 là bao nhiêu?": cosine 0,668 nhưng bm25 15,6). Đây là hành vi đã chốt trên dev, backend không đổi.
 - `rerank_score` của citation là điểm fusion RRF (cỡ 0,02–0,04), không phải xác suất.

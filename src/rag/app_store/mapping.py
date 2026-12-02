@@ -7,8 +7,20 @@ from rag.generation import guardrails as G
 
 REASONS = {"low_score": "low_score", "no_results": "low_score", "not_in_context": "not_in_context", "citation_failed": "not_in_context",
            "personal_info": "personal_info", "quote_not_in_context": "quote_not_in_context"}
+TITLE_MAX = 60
 ASK_PROMPT = "Quy định này khác nhau theo từng khóa. Bạn là sinh viên khóa nào?"
 EXCERPT_MAX, CONTEXT_CHARS = 500, 120
+
+
+def make_title(question: str, limit: int = TITLE_MAX) -> str:
+    """Tiêu đề hội thoại <= limit ký tự (kể cả "…"): cắt ở ranh giới từ, thêm "…" khi cắt."""
+    q = " ".join((question or "").split())
+    if len(q) <= limit:
+        return q
+    head = q[:limit - 1]
+    if q[limit - 1] != " " and " " in head:   # đang ở giữa một từ: lùi về hết từ trước
+        head = head.rsplit(" ", 1)[0]
+    return head.rstrip(" ,;:.-(") + "…"
 
 
 def status_of(behavior: str) -> str:
@@ -118,7 +130,7 @@ def message_fields(res: dict, catalog, groups: dict) -> dict:
 
 def to_api(msg: dict, feedback: dict | None = None, title: str | None = None) -> dict:
     out = {"message_id": msg["message_id"], "conversation_id": msg["conversation_id"], "question": msg["question"], "answer": msg["answer"],
-           "citations": msg["citations"], "status": msg["status"], "created_at": msg["created_at"], "related_questions": []}
+           "citations": msg["citations"], "status": msg["status"], "created_at": msg["created_at"], "related_questions": [], "user_ctx": msg.get("user_ctx") or {}}
     if msg.get("reason"):
         out["reason"] = msg["reason"]
     if msg.get("clarify"):

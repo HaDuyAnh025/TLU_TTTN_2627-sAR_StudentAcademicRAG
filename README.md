@@ -143,7 +143,7 @@ python scripts/hash_admin_password.py            # nhập mật khẩu, dán has
 uvicorn app.main:app --port 8000                 # frontend: NEXT_PUBLIC_API_BASE=http://localhost:8000
 ```
 
-Dữ liệu ứng dụng lưu ở `data/app/app.db` (gitignore). Quản trị chỉ xếp hàng tài liệu tải lên; reindex/xóa tài liệu đã index trả 409 vì kho đang đóng băng.
+Dữ liệu ứng dụng lưu ở `data/app/app.db` (gitignore); làm sạch trước demo: `python scripts/reset_app_db.py --yes` (sao lưu rồi xóa). Quản trị chỉ xếp hàng tài liệu tải lên; reindex/xóa tài liệu đã index trả 409 vì kho đang đóng băng.
 
 ## Lộ trình
 

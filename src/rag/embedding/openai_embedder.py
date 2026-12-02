@@ -11,6 +11,7 @@ import json
 import os
 import random
 import sqlite3
+import threading
 import time
 from pathlib import Path
 
@@ -54,18 +55,27 @@ def make_batches(items: list[tuple[str, int]], batch_size: int, max_tokens: int)
 
 
 class EmbeddingCache:
+    """Một kết nối dùng chung cho mọi luồng (API chạy endpoint trong threadpool, cache được tạo ở luồng khác):
+    check_same_thread=False + khóa quanh MỌI thao tác; WAL để tiến trình khác đọc được trong lúc ghi."""
+
+    _init_lock = threading.Lock()   # nhiều luồng mở cùng file lần đầu: đổi journal_mode không đợi busy_timeout
+
     def __init__(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(str(path))
-        self.db.execute("CREATE TABLE IF NOT EXISTS emb(key TEXT PRIMARY KEY, dim INTEGER NOT NULL, vec BLOB NOT NULL)")
-        self.db.commit()
+        self._lock = threading.RLock()
+        with EmbeddingCache._init_lock:
+            self.db = sqlite3.connect(str(path), check_same_thread=False, timeout=30)
+            self.db.execute("PRAGMA journal_mode=WAL")
+            self.db.execute("CREATE TABLE IF NOT EXISTS emb(key TEXT PRIMARY KEY, dim INTEGER NOT NULL, vec BLOB NOT NULL)")
+            self.db.commit()
 
     def has_many(self, keys: list[str]) -> set[str]:
         found: set[str] = set()
         for i in range(0, len(keys), 500):
             part = keys[i:i + 500]
             q = ",".join("?" * len(part))
-            found |= {r[0] for r in self.db.execute(f"SELECT key FROM emb WHERE key IN ({q})", part)}
+            with self._lock:
+                found |= {r[0] for r in self.db.execute(f"SELECT key FROM emb WHERE key IN ({q})", part).fetchall()}
         return found
 
     def get_many(self, keys: list[str]) -> dict[str, np.ndarray]:
@@ -73,17 +83,21 @@ class EmbeddingCache:
         for i in range(0, len(keys), 500):
             part = keys[i:i + 500]
             q = ",".join("?" * len(part))
-            for k, blob in self.db.execute(f"SELECT key, vec FROM emb WHERE key IN ({q})", part):
+            with self._lock:
+                rows = self.db.execute(f"SELECT key, vec FROM emb WHERE key IN ({q})", part).fetchall()
+            for k, blob in rows:
                 out[k] = np.frombuffer(blob, dtype=np.float32)
         return out
 
     def put_many(self, items: dict[str, np.ndarray]) -> None:
-        self.db.executemany("INSERT OR REPLACE INTO emb(key, dim, vec) VALUES (?,?,?)",
-                            [(k, int(v.shape[0]), np.asarray(v, dtype=np.float32).tobytes()) for k, v in items.items()])
-        self.db.commit()
+        rows = [(k, int(v.shape[0]), np.asarray(v, dtype=np.float32).tobytes()) for k, v in items.items()]
+        with self._lock:
+            self.db.executemany("INSERT OR REPLACE INTO emb(key, dim, vec) VALUES (?,?,?)", rows)
+            self.db.commit()
 
     def close(self) -> None:
-        self.db.close()
+        with self._lock:
+            self.db.close()
 
 
 def is_quota_error(e: Exception) -> bool:
