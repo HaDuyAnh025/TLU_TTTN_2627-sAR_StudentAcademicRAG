@@ -51,12 +51,20 @@ export function ConversationView({ conversationId }: { conversationId: string })
   const [reloadKey, setReloadKey] = useState(0);
   // Id thật của hội thoại; với hội thoại mới ("new-…") chỉ có sau khi backend trả lời câu đầu.
   const idRef = useRef(conversationId);
+  // Khóa đang áp dụng: lấy từ user_ctx của API; localStorage chỉ là dự phòng.
+  const khoaRef = useRef<number | null>(null);
   const inFlightRef = useRef(false);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
   const scrolledOnce = useRef(false);
+
+  const applyKhoa = useCallback((id: string, value: number | null) => {
+    khoaRef.current = value;
+    setKhoaState(value);
+    if (value) setKhoa(id, value);
+  }, []);
 
   const send = useCallback(
     async (question: string, khoaOverride?: number) => {
@@ -66,7 +74,7 @@ export function ConversationView({ conversationId }: { conversationId: string })
       inFlightRef.current = true;
       const currentId = idRef.current;
       const draft = isDraftId(currentId);
-      const useKhoa = khoaOverride ?? (draft ? null : getKhoa(currentId)) ?? undefined;
+      const useKhoa = khoaOverride ?? khoaRef.current ?? undefined;
       setPending({ question, status: "loading", streamText: "", khoa: useKhoa });
       try {
         const message = await chatStream(
@@ -86,10 +94,8 @@ export function ConversationView({ conversationId }: { conversationId: string })
           },
         );
         const realId = message.conversation_id;
-        if (useKhoa) {
-          setKhoa(realId, useKhoa);
-          setKhoaState(useKhoa);
-        }
+        const appliedKhoa = message.user_ctx?.khoa ?? useKhoa;
+        if (appliedKhoa) applyKhoa(realId, appliedKhoa);
         if (draft) {
           clearDraft(currentId);
           idRef.current = realId;
@@ -112,7 +118,7 @@ export function ConversationView({ conversationId }: { conversationId: string })
         if (abortRef.current === controller) inFlightRef.current = false;
       }
     },
-    [toast],
+    [toast, applyKhoa],
   );
 
   // Tải hội thoại; hội thoại mới từ màn 1 (hoặc câu hỏi chờ ở mock) thì tự gửi.
@@ -147,7 +153,7 @@ export function ConversationView({ conversationId }: { conversationId: string })
         setTitle(conversation.title);
         setMessages(conversation.messages);
         setPending(null);
-        setKhoaState(getKhoa(currentId));
+        applyKhoa(currentId, conversation.user_ctx?.khoa ?? getKhoa(currentId));
         setSelection(
           firstSelection(
             [...conversation.messages]
@@ -167,7 +173,7 @@ export function ConversationView({ conversationId }: { conversationId: string })
     return () => {
       cancelled = true;
     };
-  }, [conversationId, reloadKey, send]);
+  }, [conversationId, reloadKey, send, applyKhoa]);
 
   // Cuộn xuống cuối khi có tin nhắn / trạng thái mới (không cuộn ở lần hiển thị đầu).
   const streamLength = pending?.streamText.length ?? 0;
@@ -220,8 +226,7 @@ export function ConversationView({ conversationId }: { conversationId: string })
     [...messages].reverse().find((m) => m.status === "need_khoa")?.clarify?.options ?? [];
 
   function saveKhoa(value: number) {
-    setKhoa(idRef.current, value);
-    setKhoaState(value);
+    applyKhoa(idRef.current, value);
     setKhoaOpen(false);
     toast.info("Đã đổi khóa", `Các câu hỏi tiếp theo sẽ trả lời theo khóa ${value}.`);
   }

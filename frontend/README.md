@@ -123,7 +123,7 @@ frontend/
   `conversation_id` tạo hội thoại, URL đổi thành `/c/conv_…`.
 - **`session_id`:** UUID tạo một lần, lưu `localStorage` (`sar_session_id`).
 - **Trạng thái câu trả lời:** `ok`, `no_source` (câu riêng khi `reason=personal_info`), `need_khoa` (nút chọn khóa; khóa đã chọn
-  nhớ ở `sar_khoa_<conversation_id>` vì API không trả lại `user_ctx`).
+  lấy từ `user_ctx` của API, `sar_khoa_<conversation_id>` trong `localStorage` chỉ là dự phòng).
 - **Kho tài liệu đóng băng:** re-index/xóa nhận `409 frozen_index` (hiện như thông báo); tải lên chỉ vào hàng chờ.
 - **Không hiển thị điểm:** `rerank_score` là điểm RRF, chỉ dùng thứ hạng.
 
