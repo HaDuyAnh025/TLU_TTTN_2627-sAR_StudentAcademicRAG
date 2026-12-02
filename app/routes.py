@@ -10,6 +10,7 @@ import asyncio
 import csv
 import io
 import json
+import logging
 import os
 import re
 import threading
@@ -20,6 +21,7 @@ from typing import Literal
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.concurrency import run_in_threadpool
+from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
@@ -29,6 +31,7 @@ from rag.app_store.catalog import CATEGORIES, FILE_EXT, Catalog
 from rag.app_store.security import AdminAuth
 from rag.app_store.store import RateLimiter, Store
 
+log = logging.getLogger("sar.api")
 ROOT = Path(__file__).resolve().parents[1]
 SESSION_RE = re.compile(r"^[A-Za-z0-9_\-]{1,128}$")
 Bac = Literal["dai_hoc", "lien_thong", "vua_lam_vua_hoc", "sau_dai_hoc", "ngan_han"]
@@ -39,6 +42,31 @@ class AppError(Exception):
     def __init__(self, status: int, code: str, message: str) -> None:
         super().__init__(message)
         self.status, self.code, self.message = status, code, message
+
+
+class JsonErrorMiddleware:
+    """Lỗi chưa được bắt -> 500 JSON {code, message}; chỉ log loại lỗi (không log nội dung câu hỏi hay khóa)."""
+
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        started = False
+
+        async def _send(message):
+            nonlocal started
+            started = started or message["type"] == "http.response.start"
+            await send(message)
+
+        try:
+            await self.app(scope, receive, _send)
+        except Exception as e:  # noqa: BLE001
+            log.error("Lỗi chưa xử lý ở %s: %s", scope.get("path"), type(e).__name__)
+            if started:
+                raise
+            await JSONResponse({"code": "internal_error", "message": "Máy chủ gặp lỗi. Vui lòng thử lại."}, status_code=500)(scope, receive, send)
 
 
 # ---------------------------------------------------------------------------------------------- mô hình dữ liệu vào
@@ -191,6 +219,7 @@ def csv_cell(v) -> str:
 
 def register(app: FastAPI, deps: AppDeps, get_pipeline) -> None:
     from fastapi.middleware.cors import CORSMiddleware
+    app.add_middleware(JsonErrorMiddleware)   # thêm TRƯỚC CORS để nằm bên trong: phản hồi lỗi vẫn có header CORS
     app.add_middleware(CORSMiddleware, allow_origins=deps.cors_origins(), allow_methods=["*"], allow_headers=["*"], allow_credentials=False)
 
     @app.exception_handler(AppError)
@@ -198,7 +227,9 @@ def register(app: FastAPI, deps: AppDeps, get_pipeline) -> None:
         return JSONResponse({"code": e.code, "message": e.message}, status_code=e.status)
 
     @app.exception_handler(RequestValidationError)
-    async def _validation(_req: Request, e: RequestValidationError):
+    async def _validation(req: Request, e: RequestValidationError):
+        if req.url.path == "/api/ask":   # giữ nguyên định dạng cũ {detail}
+            return await request_validation_exception_handler(req, e)
         fields = ", ".join(sorted({".".join(str(x) for x in err["loc"][1:]) or str(err["loc"][0]) for err in e.errors()}))
         return JSONResponse({"code": "invalid_request", "message": f"Yêu cầu không hợp lệ ({fields})."}, status_code=422)
 
@@ -235,11 +266,11 @@ def register(app: FastAPI, deps: AppDeps, get_pipeline) -> None:
             if type(e).__name__ == "QuotaExhausted":
                 raise AppError(503, "llm_unavailable", "Dịch vụ sinh câu trả lời tạm thời không khả dụng. Vui lòng thử lại sau.") from None
             raise AppError(500, "internal_error", "Có lỗi khi xử lý câu hỏi. Vui lòng thử lại.") from None
-        conv = prep["conv"] or deps.store.create_conversation(prep["session_id"], prep["question"][:60], prep["ctx"])
+        conv = prep["conv"] or deps.store.create_conversation(prep["session_id"], MP.make_title(prep["question"]), prep["ctx"])
         if prep["conv"] and prep["ctx_changed"]:
             deps.store.set_conversation_ctx(conv["conversation_id"], prep["ctx"])
         f = MP.message_fields(res, deps.catalog, deps.groups())
-        msg = deps.store.add_message(conv["conversation_id"], prep["question"], f["answer"], f["citations"], f["status"], f["reason"], f["clarify"], f["retrieval_meta"], f["usage"])
+        msg = deps.store.add_message(conv["conversation_id"], prep["question"], f["answer"], f["citations"], f["status"], f["reason"], f["clarify"], f["retrieval_meta"], f["usage"], prep["ctx"])
         if replace_message_id:
             deps.store.mark_replaced(replace_message_id, msg["message_id"])
         return MP.to_api(msg)
@@ -289,7 +320,7 @@ def register(app: FastAPI, deps: AppDeps, get_pipeline) -> None:
         msgs = []
         for m in deps.store.list_messages(conversation_id):
             msgs.append(MP.to_api(m, deps.store.feedback_for_message(m["message_id"], session_id)))
-        return {"conversation_id": conv["conversation_id"], "title": conv["title"], "messages": msgs}
+        return {"conversation_id": conv["conversation_id"], "title": conv["title"], "user_ctx": conv["user_ctx"], "messages": msgs}
 
     @app.delete("/api/conversations/{conversation_id}")
     def delete_conversation(conversation_id: str, session_id: str):
@@ -505,7 +536,7 @@ def register(app: FastAPI, deps: AppDeps, get_pipeline) -> None:
         for f in feedback_items():
             lines.append(",".join(csv_cell(v) for v in [f["feedback_id"], f["message_id"], "Đúng" if f["vote"] == "up" else "Sai", f.get("reason", ""), f.get("note", ""), f["question"],
                                                        f["answer"], f["created_at"], "Có" if f["handled"] else "Không", "Có" if f["in_test_set"] else "Không",
-                                                       "; ".join(f"{c['doc_title']} / {c['chunk_id']} / trang {c['page']} / điểm {c['rerank_score']}" for c in f["chunks"])]))
+                                                       "; ".join(dict.fromkeys(f"{c['doc_title']} / trang {c['page']}" for c in f["chunks"]))]))   # không đưa điểm/chunk_id
         return Response("﻿" + "\r\n".join(lines), media_type="text/csv; charset=utf-8", headers={"Content-Disposition": 'attachment; filename="feedback.csv"'})
 
     @app.patch("/api/admin/feedback/{feedback_id}")

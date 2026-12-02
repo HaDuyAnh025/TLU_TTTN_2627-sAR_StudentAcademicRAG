@@ -1,15 +1,21 @@
 """Test backend theo hợp đồng SPEC mục 6: chat JSON/SSE, hội thoại, phản hồi, file gốc (PII), quản trị, hạn mức. Pipeline/retriever giả, SQLite trong bộ nhớ."""
 from __future__ import annotations
 
+import csv
+import io
 import json
+import sqlite3
 import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import bcrypt  # noqa: E402
+import numpy as np  # noqa: E402
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
@@ -20,7 +26,10 @@ from rag.app_store import security as SEC  # noqa: E402
 from rag.app_store.catalog import Catalog  # noqa: E402
 from rag.app_store.security import AdminAuth  # noqa: E402
 from rag.app_store.store import RateLimiter, Store  # noqa: E402
+from rag.embedding.openai_embedder import EmbeddingCache  # noqa: E402
+from rag.retrieval.dense import QueryEmbedder  # noqa: E402
 from rag.pipeline import AnswerResult  # noqa: E402
+from test_embedding import DIM, FakeClient, make_cfg  # noqa: E402
 
 SECRET = "x" * 40
 PW = "mật-khẩu-thử-123"
@@ -506,3 +515,137 @@ def test_excerpt_parts_window():
     assert "650.000" in h and len(h) <= 500 and len(b) <= 120 and len(a) <= 120
     b0, h0, _ = MP.excerpt_parts("ngắn", "x")
     assert h0 == "ngắn" and b0 == ""
+
+
+# ------------------------------------------------------------------------------------------------ đồng thời (nhiều luồng dùng chung SQLite)
+def _concurrent_env(env, tmp_path, n):
+    """Cache embedding THẬT (SQLite) tạo ở luồng chính như lúc warm-up, kho ứng dụng SQLite ghi ra file; LLM/API giả."""
+    emb = QueryEmbedder(make_cfg(tmp_path), "small")
+    emb.emb._client = FakeClient(dim=DIM)
+    env.deps._store = Store(tmp_path / "app.db")
+    barrier, threads = threading.Barrier(n, timeout=20), set()
+    answer = env.pipe.answer
+
+    def slow(question, user_ctx=None, config=None, mode=None, on_phase=None):
+        barrier.wait()                      # ép n request chạy cùng lúc trên n luồng khác nhau
+        threads.add(threading.get_ident())
+        assert len(emb.embed(question)) == DIM and len(emb.embed("câu dùng chung")) == DIM
+        return answer(question, user_ctx, config, mode, on_phase)
+
+    env.pipe.answer = slow
+    return threads
+
+
+@pytest.mark.parametrize("accept", ["application/json", "text/event-stream"])
+def test_eight_concurrent_chats(env, tmp_path, accept):
+    threads = _concurrent_env(env, tmp_path, 8)
+    with env.c as client, ThreadPoolExecutor(8) as ex:
+        rs = list(ex.map(lambda i: client.post("/api/chat", json={"session_id": f"sess_conc_{i}", "question": f"Học phí học lại số {i}?"}, headers={"Accept": accept}), range(8)))
+    assert [r.status_code for r in rs] == [200] * 8
+    if accept == "text/event-stream":
+        assert all("event: done" in r.text and "event: error" not in r.text for r in rs)
+    else:
+        assert len({r.json()["message_id"] for r in rs}) == 8 and all(r.json()["status"] == "ok" for r in rs)
+    assert len(threads) == 8
+    assert env.deps.store.db.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 8
+
+
+def test_concurrent_feedback_on_one_message(env, tmp_path):
+    env.deps._store = Store(tmp_path / "app.db")
+    mid = chat(env).json()["message_id"]
+    with ThreadPoolExecutor(8) as ex:
+        ids = list(ex.map(lambda i: env.deps.store.upsert_feedback(mid, SID, "up", None, str(i))["feedback_id"], range(40)))
+    assert len(set(ids)) == 1
+    assert env.deps.store.db.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+
+
+def test_embedding_cache_shared_across_threads(tmp_path):
+    cache = EmbeddingCache(tmp_path / "c.sqlite")   # tạo ở luồng chính, đọc/ghi ở luồng khác
+    def work(i):
+        cache.put_many({f"k{i}": np.full(4, i, dtype=np.float32)})
+        return cache.get_many([f"k{i}"])[f"k{i}"][0], cache.has_many([f"k{i}"])
+    with ThreadPoolExecutor(8) as ex:
+        out = list(ex.map(work, range(64)))
+    assert [int(v) for v, _ in out] == list(range(64)) and all(h for _, h in out)
+    assert cache.db.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+    cache.close()
+
+
+# ------------------------------------------------------------------------------------------------ user_ctx, tiêu đề, CSV, lỗi
+def test_user_ctx_returned_on_message_and_conversation(env):
+    m = chat(env).json()
+    assert m["user_ctx"] == {}
+    cid = m["conversation_id"]
+    m2 = chat(env, "tiếp", conversation_id=cid, user_ctx={"khoa": 38, "bac_dao_tao": "dai_hoc"}).json()
+    assert m2["user_ctx"] == {"khoa": 38, "bac_dao_tao": "dai_hoc"}
+    assert chat(env, "nữa", conversation_id=cid).json()["user_ctx"] == m2["user_ctx"]
+    d = env.c.get(f"/api/conversations/{cid}", params={"session_id": SID}).json()
+    assert d["user_ctx"] == m2["user_ctx"] and [x["user_ctx"] for x in d["messages"]] == [{}, m2["user_ctx"], m2["user_ctx"]]
+
+
+def test_old_database_gets_user_ctx_column(tmp_path):
+    p = tmp_path / "old.db"
+    db = sqlite3.connect(p)
+    db.execute("CREATE TABLE messages (id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL, question TEXT NOT NULL, answer TEXT NOT NULL, citations_json TEXT NOT NULL DEFAULT '[]',"
+               " status TEXT NOT NULL, reason TEXT, clarify_json TEXT, retrieval_meta_json TEXT, usage_json TEXT, created_at TEXT NOT NULL, replaced_by TEXT)")
+    db.execute("INSERT INTO messages(id,conversation_id,question,answer,status,created_at) VALUES('msg_old','c','q','a','ok','2026-01-01')")
+    db.commit()
+    db.close()
+    s = Store(p)
+    assert s.list_messages("c")[0]["user_ctx"] == {}
+    c = s.create_conversation(SID, "t")
+    assert s.add_message(c["conversation_id"], "q", "a", [], "ok", None, None, None, None, {"khoa": 39})["user_ctx"] == {"khoa": 39}
+
+
+@pytest.mark.parametrize("q,title", [
+    ("Học phí học lại?", "Học phí học lại?"),
+    ("a" * 60, "a" * 60),
+    ("Em muốn hỏi sinh viên hệ chính quy khóa 38 thì mức học phí học lại mỗi tín chỉ là bao nhiêu ạ?", "Em muốn hỏi sinh viên hệ chính quy khóa 38 thì mức học phí…"),
+    ("x" * 100, "x" * 59 + "…"),
+    ("Dòng một\n\n  dòng hai", "Dòng một dòng hai"),
+])
+def test_make_title(q, title):
+    assert MP.make_title(q) == title and len(MP.make_title(q)) <= 60
+
+
+def test_csv_chunk_column_has_title_and_page_only(env):
+    m = chat(env).json()
+    env.c.post("/api/feedback", json={"message_id": m["message_id"], "session_id": SID, "vote": "down"})
+    body = env.c.get("/api/admin/feedback/export.csv", headers=admin_h(env)).content.decode("utf-8-sig")
+    row = next(csv.DictReader(io.StringIO(body)))
+    assert row["chunk_da_dung"] == "Quyết định học phí / trang 2; Quy chế đào tạo / trang 5"
+    assert "điểm 0." not in body and "hp::1" not in row["chunk_da_dung"]
+
+
+def test_unexpected_error_is_json_with_cors(env):
+    def boom(*a, **k):
+        raise ConnectionError("qdrant sk-secret")
+    env.pipe.retriever.retrieve = boom
+    r = env.c.post("/api/admin/retrieve-test", json={"question": "x"}, headers={**admin_h(env), "Origin": "http://localhost:3000"})
+    assert r.status_code == 500 and r.json()["code"] == "internal_error" and "sk-secret" not in r.text
+    assert r.headers.get("access-control-allow-origin") == "http://localhost:3000"
+
+
+def test_ask_validation_keeps_fastapi_detail_shape(env):
+    r = env.c.post("/api/ask", json={"question": ""})
+    assert r.status_code == 422 and isinstance(r.json()["detail"], list)
+
+
+# ------------------------------------------------------------------------------------------------ scripts/reset_app_db.py
+def test_reset_app_db_needs_yes_then_backs_up_and_clears(tmp_path):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+    import reset_app_db as R
+
+    p = tmp_path / "app.db"
+    s = Store(p)   # vẫn mở trong lúc reset: dữ liệu mới nhất còn nằm trong file -wal
+    c = s.create_conversation(SID, "t")
+    m = s.add_message(c["conversation_id"], "q", "a", [], "ok", None, None, None, None)
+    s.upsert_feedback(m["message_id"], SID, "up", None, None)
+    s.add_upload(None, "https://thanglong.edu.vn/x", "t", "khac", None, False, None, None, "n")
+    assert R.main(["--db", str(p)]) == 2 and not list(tmp_path.glob("app.db.bak-*"))
+    assert len(s.list_conversations(SID)) == 1
+    assert R.main(["--db", str(p), "--yes"]) == 0
+    bak = next(tmp_path.glob("app.db.bak-*"))
+    assert R.counts(sqlite3.connect(bak)) == {"feedback": 1, "messages": 1, "conversations": 1, "upload_queue": 1}
+    assert R.counts(sqlite3.connect(p)) == {"feedback": 0, "messages": 0, "conversations": 0, "upload_queue": 0}
+    assert s.create_conversation(SID, "mới")["title"] == "mới"   # schema còn nguyên

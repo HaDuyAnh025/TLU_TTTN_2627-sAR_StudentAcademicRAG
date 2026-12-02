@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
@@ -82,10 +83,13 @@ def create_app(pipeline=None, health_fn=None, warmup: bool | None = None, deps=N
     state = {"pipeline": pipeline, "warmup": None}
     do_warm = (pipeline is None) if warmup is None else warmup
 
+    lock = threading.Lock()
+
     def get_pipeline():
-        if state["pipeline"] is None:
-            from rag.pipeline import Pipeline
-            state["pipeline"] = Pipeline()
+        with lock:
+            if state["pipeline"] is None:
+                from rag.pipeline import Pipeline
+                state["pipeline"] = Pipeline()
         return state["pipeline"]
 
     @asynccontextmanager
