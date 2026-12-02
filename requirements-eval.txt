@@ -1,0 +1,7 @@
+# Gói chỉ dùng cho ĐÁNH GIÁ (không cần để chạy API/demo). Cài: pip install -r requirements-eval.txt
+# Gồm toàn bộ requirements.txt (đã có rapidfuzz cho quote_match fuzzy, sentence-transformers cho rerank ablation MiniLM, onnxruntime cho reranker ONNX).
+-r requirements.txt
+
+ragas==0.4.4          # scripts/eval_ragas.py, scripts/eval_posthoc.py (đã thử với ragas 0.4.4 + langchain-openai 1.8.x)
+langchain-openai      # ragas gọi OpenAI qua langchain (ChatOpenAI, OpenAIEmbeddings)
+matplotlib            # đường cong ngưỡng từ chối (refusal_curve.png) trong bộ chấm truy hồi

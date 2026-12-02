@@ -88,6 +88,12 @@ python -m venv .venv
 pip install -r requirements.txt
 ```
 
+Chạy bộ chấm/ablation (RAGAS `scripts/eval_ragas.py`, `scripts/eval_posthoc.py`, rerank MiniLM, quote fuzzy) cần thêm gói đánh giá (đã kèm `requirements.txt`):
+
+```powershell
+pip install -r requirements-eval.txt
+```
+
 Tạo file `.env` (không commit) để chứa khóa API, ví dụ:
 
 ```
