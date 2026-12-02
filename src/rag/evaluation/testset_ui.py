@@ -531,6 +531,50 @@ class Store:
                 self._log({"reviewer": self.reviewer, "action": "import_human", "file": str(path), "n": out["imported"]})
         return out
 
+    def import_test2(self, path: Path, source: str = "test2", prefix: str = "t2_") -> dict:
+        """Nhập một BỘ CÂU RIÊNG (file questions riêng, không trộn dev/test cũ) từ csv: stt, nhom, cau_hoi, cau_hoi_truoc, expected_behavior,
+        user_ctx_khoa, dap_an, ghi_chu. id = <prefix><stt 3 chữ số>, split = <source>, status pending, chưa có span. cau_hoi_truoc thành lượt
+        trước của cùng hội thoại (trường history). ghi_chu "[Người viết]" -> created_by human, còn lại llm. Bỏ qua id đã có."""
+        tables = read_tables(Path(path))
+        out = {"file": str(path), "rows": 0, "imported": 0, "bo_qua_da_co": 0, "errors": []}
+        with self.lock:
+            self._fresh()
+            have = {r["id"] for r in self.rows}
+            for i, row in enumerate((r for _, rs in tables for r in rs), 2):
+                out["rows"] += 1
+                get = lambda k: (row.get(k) or "").strip()  # noqa: E731,B023
+                cau, beh, note = get("cau_hoi"), get("expected_behavior") or "answer", get("ghi_chu")
+                if beh == "ask_clarify":
+                    beh = "ask_clarify_or_multi_version"
+                try:
+                    qid = f"{prefix}{int(float(get('stt'))):03d}"
+                    ctx = {"bac_dao_tao": "dai_hoc"}
+                    if get("user_ctx_khoa"):
+                        ctx["khoa"] = int(float(get("user_ctx_khoa")))
+                    if not cau or beh not in T.BEHAVIORS:
+                        raise ValueError("thiếu cau_hoi hoặc expected_behavior không hợp lệ")
+                except ValueError as e:
+                    out["errors"].append({"dong": i, "loi": str(e)})
+                    continue
+                if qid in have:
+                    out["bo_qua_da_co"] += 1
+                    continue
+                refuse = beh == "refuse"
+                prev = get("cau_hoi_truoc")
+                q = T.new_question(id=qid, question=cau, user_ctx=ctx, in_scope=not refuse, expected_behavior=beh, type="ngoai_pham_vi" if refuse else "khau_ngu",
+                                   doc_type="ngoai_pham_vi" if refuse else "", expected=[], answer_ref=get("dap_an"), split=source,
+                                   created_by="human" if note.startswith("[Người viết]") else "llm", source=source, nhom=get("nhom"), cau_hoi_truoc=prev,
+                                   history=[{"role": "user", "content": prev}] if prev else [], ghi_chu=note, flags=[])
+                if refuse:
+                    q["oos_kind"] = "khong_lien_quan"
+                self.rows.append(q)
+                have.add(qid)
+                out["imported"] += 1
+            if out["imported"]:
+                self.save()
+                self._log({"reviewer": self.reviewer, "action": "import_test2", "file": Path(path).name, "n": out["imported"]})
+        return out
+
     def add_human(self, reviewer: str, p: dict) -> dict:
         if not reviewer:
             raise ValueError("chưa nhập tên người duyệt")
@@ -629,16 +673,22 @@ class Store:
         return "\n".join(L)
 
     def export_summary(self) -> Path:
-        p = self.qpath.with_name("questions_summary.md")
+        p = self.qpath.with_name(f"{self.qpath.stem}_summary.md")   # mỗi bộ câu một file tổng kết
         p.write_text(self.summary_md(), encoding="utf-8")
         return p
 
 
 # ------------------------------------------------------------------ HTTP
-def make_handler(store: Store):
+def make_handler(main_store: Store, sets: dict[str, Store] | None = None):
+    """sets: các bộ câu duyệt riêng {tên: Store}; giao diện gửi tên bộ ở header X-Set, không có/không khớp thì dùng bộ chính."""
+    sets = sets or {}
+
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a):
             pass
+
+        def _store(self) -> Store:
+            return sets.get(self.headers.get("X-Set") or "", main_store)
 
         def _send(self, code: int, body: bytes, ctype: str) -> None:
             self.send_response(code)
@@ -655,11 +705,12 @@ def make_handler(store: Store):
             u = urlparse(self.path)
             path, q = unquote(u.path), parse_qs(u.query)
             g = lambda k, d="": q.get(k, [d])[0]  # noqa: E731
+            store = self._store()
             try:
                 if path in ("/", "/index.html"):
                     return self._send(200, HTML.encode("utf-8"), "text/html; charset=utf-8")
                 if path == "/api/state":
-                    return self._json(200, {"reviewer": store.reviewer, "progress": store.progress(), "types": TYPES, "reasons": REJECT_REASONS,
+                    return self._json(200, {"reviewer": store.reviewer, "progress": store.progress(), "types": TYPES, "reasons": REJECT_REASONS, "sets": list(sets),
                                             "doc_types": sorted({m.get("doc_type") for m in store.meta().values() if m.get("in_scope")})})
                 if path == "/api/queue":
                     return self._json(200, {"items": store.queue(g("mode", "llm"), g("doc_type"), g("status", "pending"), g("q")), "progress": store.progress()})
@@ -681,6 +732,7 @@ def make_handler(store: Store):
                 p = json.loads(body.decode("utf-8") or "{}")
             except json.JSONDecodeError:
                 return self._json(400, {"ok": False, "loi": "JSON không hợp lệ"})
+            store = self._store()
             who = (p.get("reviewer") or store.reviewer or "").strip()
             try:
                 if self.path == "/api/user":
@@ -703,10 +755,10 @@ def make_handler(store: Store):
     return H
 
 
-def serve(store: Store, port: int = 8770, open_browser: bool = True) -> None:
+def serve(store: Store, port: int = 8770, open_browser: bool = True, sets: dict[str, Store] | None = None) -> None:
     for p in range(port, port + 20):
         try:
-            srv = ThreadingHTTPServer(("127.0.0.1", p), make_handler(store))
+            srv = ThreadingHTTPServer(("127.0.0.1", p), make_handler(store, sets))
             break
         except OSError:
             continue
@@ -726,6 +778,14 @@ def serve(store: Store, port: int = 8770, open_browser: bool = True) -> None:
 def default_store(reviewer: str = "", shard: tuple[int, int] = (1, 1), qpath: Path | None = None) -> Store:
     cfg = T.testset_config()
     return Store(qpath or cfg["paths"]["questions"], cfg["paths"]["review_log"], ROOT / "data" / "eval" / "testset_ui", reviewer=reviewer, shard=shard)
+
+
+def extra_sets(reviewer: str = "") -> dict[str, Store]:
+    """Các bộ câu riêng đã có file (hiện: test2), mỗi bộ một file câu hỏi và một nhật ký duyệt."""
+    paths = T.testset_config()["paths"]
+    if not paths.get("test2") or not paths["test2"].exists():
+        return {}
+    return {"test2": Store(paths["test2"], paths["test2_log"], ROOT / "data" / "eval" / "testset_ui", reviewer=reviewer)}
 
 
 HTML = r"""<!doctype html>
@@ -752,6 +812,7 @@ table{border-collapse:collapse}td,th{border:1px solid var(--bd);padding:3px 8px;
 </style></head><body>
 <header><h1>Duyệt câu hỏi đánh giá</h1>
 <nav><button id="t_llm" class="on">Duyệt câu</button><button id="t_oos">Ngoài phạm vi</button><button id="t_add">Thêm câu người viết</button><button id="t_sum">Tổng kết</button></nav>
+<span>Bộ câu: <select id="f_set"><option value="">chính (dev/test)</option></select></span>
 <span>Người duyệt: <input id="who" size="16" placeholder="tên của bạn"></span><span id="prog" class="hint"></span><span class="hint">Phím: <kbd>A</kbd> chấp nhận <kbd>E</kbd> lưu sửa <kbd>R</kbd> loại <kbd>U</kbd> không chắc <kbd>J</kbd>/<kbd>K</kbd> sau/trước</span>
 <span id="msg"></span></header>
 <main id="m">
@@ -759,11 +820,13 @@ table{border-collapse:collapse}td,th{border:1px solid var(--bd);padding:3px 8px;
 <section id="main"></section></main>
 <script>
 const $=id=>document.getElementById(id);let mode='llm',items=[],idx=-1,cur=null,docv=null,sel=null,repl=-1,state={};
-async function api(p,b){const r=await fetch(p,b?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)}:{});let j;try{j=await r.json()}catch(e){j={ok:false,loi:'lỗi máy chủ'}}return j}
+async function api(p,b){const h={'X-Set':$('f_set').value};const r=await fetch(p,b?{method:'POST',headers:{...h,'Content-Type':'application/json'},body:JSON.stringify(b)}:{headers:h});let j;try{j=await r.json()}catch(e){j={ok:false,loi:'lỗi máy chủ'}}return j}
 function flash(t,bad){const m=$('msg');m.textContent=t;m.className=bad?'err':'okmsg';setTimeout(()=>{if(m.textContent===t)m.textContent=''},6000)}
 function esc(s){return String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
 async function init(){state=await api('/api/state');$('who').value=localStorage.getItem('who')||state.reviewer||'';if($('who').value)api('/api/user',{reviewer:$('who').value});
- for(const d of state.doc_types)$('f_dt').insertAdjacentHTML('beforeend',`<option>${esc(d)}</option>`);setMode('llm')}
+ for(const d of state.doc_types)$('f_dt').insertAdjacentHTML('beforeend',`<option>${esc(d)}</option>`);
+ for(const s of state.sets||[])$('f_set').insertAdjacentHTML('beforeend',`<option>${esc(s)}</option>`);$('f_set').value=localStorage.getItem('set')||'';if($('f_set').selectedIndex<0)$('f_set').value='';
+ $('f_set').onchange=()=>{localStorage.setItem('set',$('f_set').value);if($('who').value)api('/api/user',{reviewer:$('who').value});$('f_q').value='';$('f_dt').value='';setMode(mode)};setMode('llm')}
 $('who').onchange=()=>{localStorage.setItem('who',$('who').value);api('/api/user',{reviewer:$('who').value})};
 for(const m of ['llm','oos','add','sum'])$('t_'+m).onclick=()=>setMode(m);$('f_dt').onchange=$('f_st').onchange=()=>loadQueue();$('f_q').oninput=()=>{clearTimeout(window._qt);window._qt=setTimeout(()=>loadQueue(),250)};
 async function setMode(m){mode=m;for(const x of ['llm','oos','add','sum'])$('t_'+x).classList.toggle('on',x===m);
@@ -780,6 +843,7 @@ function overlapChip(v){if(v==null)return'';const c=v>0.7?'r':v>0.5?'w':'';retur
 function viewQ(d){const q=cur;const oos=q.expected_behavior==='refuse';
  $('main').innerHTML=`<div class="card"><div class="row"><b>${esc(q.id)}</b><span class="badge ${q.review.status}">${q.review.status}</span><span class="chip">${esc(q.doc_type)}</span><span class="chip">${esc(q.expected_behavior)}</span>
  ${q.split?`<span class="chip">${q.split}</span>`:''}${overlapChip(q.lexical_overlap)}${q.version_note?`<span class="chip w">${esc(q.version_note)}</span>`:''}${(q.flags||[]).map(f=>`<span class="chip w">${esc(f)}</span>`).join('')}<span class="hint">${esc(q.created_by)} · ${esc((q.gen||{}).model||'')}</span></div>
+ ${q.nhom?`<div class="row"><span class="chip">nhóm ${esc(q.nhom)}</span><span class="hint">${esc(q.ghi_chu||'')}</span></div>`:''}${q.cau_hoi_truoc?`<div class="card" style="background:#eef2f7">Lượt trước của hội thoại: <b>${esc(q.cau_hoi_truoc)}</b></div>`:''}
  <div class="hint">Câu hỏi</div><textarea id="q_q" rows="2">${esc(q.question)}</textarea>
  ${oos?'':`<div class="hint">Câu trả lời tham chiếu</div><textarea id="q_a" rows="2">${esc(q.answer_ref)}</textarea>`}
  <div class="row">Loại <select id="q_t">${d.types.map(t=>`<option ${t===q.type?'selected':''}>${t}</option>`).join('')}</select> Khóa (user_ctx) <input id="q_k" size="3" value="${q.user_ctx&&q.user_ctx.khoa||''}">

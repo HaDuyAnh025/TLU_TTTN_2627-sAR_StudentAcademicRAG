@@ -22,6 +22,7 @@ def main() -> None:
     ap.add_argument("--import-suggestions", metavar="FILE", help="nhập đề xuất từ .xlsx/.csv (cột id, de_xuat, cau_hoi_moi, dap_an_moi, expected_behavior_moi, user_ctx_khoa_moi, ly_do) rồi thoát; KHÔNG đổi trạng thái duyệt")
     ap.add_argument("--import-human", metavar="FILE", help="nhập câu người viết từ .csv/.xlsx (cột cau_hoi, dap_an, expected_behavior, user_ctx_khoa, ghi_chu): source=human, pending, chưa có span; rồi thoát")
     ap.add_argument("--sheet", default=None, help='sheet của file .xlsx: tên sheet, "all" = mọi sheet (sheet sau ghi đè sheet trước); mặc định sheet đầu')
+    ap.add_argument("--import-test2", metavar="FILE", help="nhập bộ câu riêng test2 vào paths.test2 (không đụng questions.jsonl) rồi thoát")
     ap.add_argument("--clear-suggestions", action="store_true", help="xóa đề xuất chưa xác nhận của --source (không có --source: tất cả) rồi thoát")
     ap.add_argument("--auto-checks", action="store_true", help="chạy 2 kiểm tra tự động (danh sách sinh viên; tài liệu sắp trùng) - chỉ báo, ghi auto_check, không sửa")
     ap.add_argument("--source", default="", help="tên nguồn đề xuất, ví dụ chatbot (bắt buộc khi nhập); nguồn chứa 'ghi_de' ghi đè nguồn khác")
@@ -41,6 +42,15 @@ def main() -> None:
         print(f"   trong đó đề xuất hiện tại đã là Loại: {len(rep['da_la_loai'])}; chưa là Loại: {sorted(set(rep['danh_sach_sv']) - set(rep['da_la_loai']))}")
         print(f"b. span thuộc tài liệu sắp trung_voi: tìm thấy ở bản còn giữ {len(rep['chuyen_span'])} câu: {rep['chuyen_span']}; không tìm thấy {len(rep['khong_tim_thay'])} câu: {rep['khong_tim_thay']}")
         return
+    if a.import_test2:
+        from rag.evaluation import testset as T
+        paths = T.testset_config()["paths"]
+        t2 = U.Store(paths["test2"], paths["test2_log"], paths["test2"].parent / "testset_ui", reviewer=a.reviewer)
+        r = t2.import_test2(Path(a.import_test2))
+        print(f"Đã nhập {r['imported']}/{r['rows']} câu vào {paths['test2']} (bỏ qua id đã có: {r['bo_qua_da_co']})")
+        for e in r["errors"]:
+            print(f"  LỖI dòng {e['dong']}: {e['loi']}")
+        return
     if a.import_human:
         r = store.import_human(Path(a.import_human))
         print(f"Đã nhập {r['imported']}/{r['rows']} câu người viết (bỏ qua trùng {r['bo_qua_trung']}): {r['ids']}")
@@ -56,7 +66,7 @@ def main() -> None:
         for e in r["errors"]:
             print(f"  LỖI sheet {e.get('sheet')} dòng {e['dong']} id={e['id']}: {e['loi']}")
         return
-    U.serve(store, a.port, not a.no_browser)
+    U.serve(store, a.port, not a.no_browser, sets={} if a.file else U.extra_sets(a.reviewer))
 
 
 if __name__ == "__main__":
