@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 
+from rag.app_store import refusals as RF
 from rag.generation import guardrails as G
 
 REASONS = {"low_score": "low_score", "no_results": "low_score", "not_in_context": "not_in_context", "citation_failed": "not_in_context",
@@ -113,7 +114,15 @@ def retrieval_meta(res: dict, citations: list[dict], catalog) -> dict:
             "bac_source": rt.get("bac_source"), "behavior": res.get("behavior")}
 
 
-def message_fields(res: dict, catalog, groups: dict) -> dict:
+def top_doc_type(res: dict, catalog) -> str | None:
+    """doc_type của chunk top-1 (để gợi ý phòng phụ trách khi not_found)."""
+    top = (res.get("retrieval") or {}).get("top") or []
+    if not top or catalog is None:
+        return None
+    return (catalog.meta.get(top[0].get("doc_id")) or {}).get("doc_type")
+
+
+def message_fields(res: dict, catalog, groups: dict, refusals: dict | None = None) -> dict:
     """Trường lưu DB + trả API từ một AnswerResult.to_dict()."""
     status = status_of(res["behavior"])
     cits = citations_from(res, catalog)
@@ -122,10 +131,16 @@ def message_fields(res: dict, catalog, groups: dict) -> dict:
         reason = "not_in_context"
     clarify = clarify_from(res, catalog, groups) if status == "need_khoa" else None
     answer = clarify["prompt"] if clarify and clarify["options"] else res["answer"]
+    kind = None
+    if status == "no_source":   # lời từ chối cố định theo loại: bỏ câu chữ của mô hình và không kèm trích dẫn
+        rcfg = refusals if refusals is not None else RF.load()
+        cosine = ((res.get("checks") or {}).get("relevance_gate") or {}).get("max_dense_cosine")
+        kind = RF.classify(reason, res.get("question") or "", cosine, rcfg)
+        answer, cits = RF.message_for(kind, top_doc_type(res, catalog), rcfg), []
     usage = dict(res.get("usage") or {})
     usage["timings"] = res.get("timings")
     usage["prompt_version"], usage["model"] = res.get("prompt_version"), res.get("model")
-    return {"answer": answer, "citations": cits, "status": status, "reason": reason, "clarify": clarify, "retrieval_meta": retrieval_meta(res, cits, catalog), "usage": usage}
+    return {"answer": answer, "citations": cits, "status": status, "reason": reason, "refusal_kind": kind, "clarify": clarify, "retrieval_meta": retrieval_meta(res, cits, catalog), "usage": usage}
 
 
 def to_api(msg: dict, feedback: dict | None = None, title: str | None = None) -> dict:
@@ -133,6 +148,8 @@ def to_api(msg: dict, feedback: dict | None = None, title: str | None = None) ->
            "citations": msg["citations"], "status": msg["status"], "created_at": msg["created_at"], "related_questions": [], "user_ctx": msg.get("user_ctx") or {}}
     if msg.get("reason"):
         out["reason"] = msg["reason"]
+    if msg.get("refusal_kind"):
+        out["refusal_kind"] = msg["refusal_kind"]
     if msg.get("clarify"):
         out["clarify"] = msg["clarify"]
     if feedback:

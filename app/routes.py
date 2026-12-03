@@ -27,6 +27,8 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Resp
 from pydantic import BaseModel, Field, field_validator
 
 from rag.app_store import mapping as MP
+from rag.app_store import privacy as PV
+from rag.app_store import refusals as RF
 from rag.app_store.catalog import CATEGORIES, FILE_EXT, Catalog
 from rag.app_store.security import AdminAuth
 from rag.app_store.store import RateLimiter, Store
@@ -143,6 +145,7 @@ class AppDeps:
         self.cfg = cfg
         self._store, self._catalog, self._auth = store, catalog, auth
         self._lock = threading.Lock()
+        self._refusals = None
         self.groups_fn, self.indexed_docs_fn = groups_fn, indexed_docs_fn
         self.limiter = RateLimiter(int((cfg.get("rate_limit") or {}).get("per_minute", 20)))
 
@@ -168,6 +171,22 @@ class AppDeps:
             _load_env()
             self._auth = AdminAuth.from_env(float((self.cfg.get("admin") or {}).get("jwt_hours", 8)))
         return self._auth
+
+    @property
+    def refusals(self) -> dict:
+        if self._refusals is None:
+            self._refusals = RF.load()
+        return self._refusals
+
+    @property
+    def retention_days(self) -> int:
+        return int(self.cfg.get("retention_days", 30))
+
+    def purge_expired(self) -> int:
+        n = self.store.purge_expired(self.retention_days)
+        if n:
+            log.info("Đã xóa %d hội thoại quá hạn lưu", n)
+        return n
 
     def groups(self) -> dict:
         if self.groups_fn:
@@ -266,14 +285,17 @@ def register(app: FastAPI, deps: AppDeps, get_pipeline) -> None:
             if type(e).__name__ == "QuotaExhausted":
                 raise AppError(503, "llm_unavailable", "Dịch vụ sinh câu trả lời tạm thời không khả dụng. Vui lòng thử lại sau.") from None
             raise AppError(500, "internal_error", "Có lỗi khi xử lý câu hỏi. Vui lòng thử lại.") from None
-        conv = prep["conv"] or deps.store.create_conversation(prep["session_id"], MP.make_title(prep["question"]), prep["ctx"])
+        conv = prep["conv"] or deps.store.create_conversation(prep["session_id"], MP.make_title(PV.mask(prep["question"])), prep["ctx"])   # che trước khi cắt
         if prep["conv"] and prep["ctx_changed"]:
             deps.store.set_conversation_ctx(conv["conversation_id"], prep["ctx"])
-        f = MP.message_fields(res, deps.catalog, deps.groups())
-        msg = deps.store.add_message(conv["conversation_id"], prep["question"], f["answer"], f["citations"], f["status"], f["reason"], f["clarify"], f["retrieval_meta"], f["usage"], prep["ctx"])
+        f = MP.message_fields(res, deps.catalog, deps.groups(), deps.refusals)
+        msg = deps.store.add_message(conv["conversation_id"], prep["question"], f["answer"], f["citations"], f["status"], f["reason"], f["clarify"], f["retrieval_meta"], f["usage"], prep["ctx"],
+                                     f["refusal_kind"])
+        if msg is None:
+            raise AppError(404, "not_found", "Hội thoại đã bị xóa.")
         if replace_message_id:
             deps.store.mark_replaced(replace_message_id, msg["message_id"])
-        return MP.to_api(msg)
+        return MP.to_api({**msg, "question": prep["question"], "answer": f["answer"]})   # người hỏi nhận bản chưa che; chỉ bản lưu bị che
 
     @app.post("/api/chat")
     async def chat(req: ChatIn, request: Request):
@@ -305,6 +327,10 @@ def register(app: FastAPI, deps: AppDeps, get_pipeline) -> None:
         for piece in delta_pieces(msg["answer"]):
             yield sse("delta", {"text": piece})
         yield sse("done", msg)
+
+    @app.get("/api/privacy-info")
+    def privacy_info():
+        return PV.info(deps.retention_days)
 
     @app.get("/api/conversations")
     def list_conversations(session_id: str):

@@ -1,6 +1,7 @@
 """Test backend theo hợp đồng SPEC mục 6: chat JSON/SSE, hội thoại, phản hồi, file gốc (PII), quản trị, hạn mức. Pipeline/retriever giả, SQLite trong bộ nhớ."""
 from __future__ import annotations
 
+import asyncio
 import csv
 import io
 import json
@@ -9,6 +10,7 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -19,9 +21,11 @@ import numpy as np  # noqa: E402
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
-from app.main import create_app  # noqa: E402
+from app.main import _purge_daily, create_app  # noqa: E402
 from app.routes import AppDeps, delta_pieces  # noqa: E402
 from rag.app_store import mapping as MP  # noqa: E402
+from rag.app_store import privacy as PV  # noqa: E402
+from rag.app_store import refusals as RF  # noqa: E402
 from rag.app_store import security as SEC  # noqa: E402
 from rag.app_store.catalog import Catalog  # noqa: E402
 from rag.app_store.security import AdminAuth  # noqa: E402
@@ -238,11 +242,11 @@ def test_conversation_of_other_session_is_404(env):
     assert env.c.get(f"/api/conversations/{cid}", params={"session_id": SID}).status_code == 200
 
 
-def test_delete_is_soft_and_delete_all(env):
+def test_delete_one_and_delete_all(env):
     a, b = chat(env).json()["conversation_id"], chat(env, "khác").json()["conversation_id"]
     assert env.c.delete(f"/api/conversations/{a}", params={"session_id": SID}).status_code == 200
     assert [c["conversation_id"] for c in env.c.get("/api/conversations", params={"session_id": SID}).json()] == [b]
-    assert env.deps.store.db.execute("SELECT deleted_at FROM conversations WHERE id=?", (a,)).fetchone()[0] is not None   # soft delete
+    assert env.deps.store.db.execute("SELECT COUNT(*) FROM conversations WHERE id=?", (a,)).fetchone()[0] == 0   # xóa hẳn
     assert env.c.get(f"/api/conversations/{a}", params={"session_id": SID}).status_code == 404
     assert env.c.delete("/api/conversations", params={"session_id": SID}).json()["deleted"] == 1
     assert env.c.get("/api/conversations", params={"session_id": SID}).json() == []
@@ -649,3 +653,185 @@ def test_reset_app_db_needs_yes_then_backs_up_and_clears(tmp_path):
     assert R.counts(sqlite3.connect(bak)) == {"feedback": 1, "messages": 1, "conversations": 1, "upload_queue": 1}
     assert R.counts(sqlite3.connect(p)) == {"feedback": 0, "messages": 0, "conversations": 0, "upload_queue": 0}
     assert s.create_conversation(SID, "mới")["title"] == "mới"   # schema còn nguyên
+
+
+# ------------------------------------------------------------------------------------------------ phân loại từ chối
+RCFG = RF.load()
+
+
+@pytest.mark.parametrize("q", ["Học phí ĐH Kinh tế Quốc dân là bao nhiêu?", "Điểm chuẩn Đại học Bách khoa Hà Nội?", "Trường đại học Ngoại thương thi khi nào?",
+                               "học viện Ngân hàng có học bổng không", "Cao đẳng FPT tuyển sinh thế nào", "TRƯỜNG ĐẠI HỌC BÁCH KHOA", "đh  Công nghệ thu học phí ra sao"])
+def test_mentions_other_school(q):
+    assert RF.mentions_other_school(q, RCFG)
+
+
+@pytest.mark.parametrize("q", ["Trường Đại học Thăng Long thu học phí thế nào?", "ĐH Thăng Long có học bổng không?", "TRƯỜNG ĐẠI HỌC THĂNG LONG", "Đại học TL ở đâu",
+                               "Sinh viên đại học chính quy được nghỉ mấy năm?", "Quy chế đào tạo trình độ đại học Chính quy", "sinh viên đại học K38 đóng học phí khi nào",
+                               "Học phí đại học là bao nhiêu?", "Bậc đại học Khóa 38 học mấy năm?", "Đại học. Tôi hỏi học phí"])
+def test_not_other_school(q):
+    assert not RF.mentions_other_school(q, RCFG)
+
+
+@pytest.mark.parametrize("reason,q,cos,kind", [
+    ("personal_info", "Điểm của Nguyễn Văn An ở ĐH Kinh tế?", None, "personal_info"),
+    ("low_score", "Thời tiết hôm nay?", 0.21, "out_of_scope"),
+    ("low_score", "Học phí học lại?", 0.40, "not_found"),
+    ("low_score", "Học phí học lại?", None, "not_found"),
+    ("not_in_context", "Chuyện lạ?", 0.21, "not_found"),                              # cosine thấp chỉ tính khi reason = low_score
+    ("not_in_context", "Học phí ĐH Kinh tế Quốc dân?", 0.66, "out_of_scope"),
+    ("quote_not_in_context", "Học phí học lại?", 0.66, "not_found"),
+])
+def test_classify(reason, q, cos, kind):
+    assert RF.classify(reason, q, cos, RCFG) == kind
+
+
+@pytest.mark.parametrize("doc_type,dept", [("hoc_phi", "Phòng Tài chính – Kế toán"), ("quy_che", "Phòng Đào tạo"), ("ctdt", "Phòng Đào tạo"), ("ke_hoach", "Phòng Đào tạo"),
+                                           ("lich_thi", "Phòng Đào tạo"), ("tkb", "Phòng Đào tạo"), ("quy_trinh", "Phòng Đào tạo"),
+                                           ("hoc_bong", "Phòng Công tác Chính trị – Sinh viên"), ("thong_bao", "Phòng Tiếp sinh viên"), (None, "Phòng Tiếp sinh viên")])
+def test_department_by_top_doc_type(doc_type, dept):
+    text = RF.message_for("not_found", doc_type, RCFG)
+    assert dept in text and text.endswith("Bạn thử hỏi cụ thể hơn: nêu khóa, học kỳ hoặc mã học phần.")
+
+
+def _refusal(env, reason, answer="Câu chữ do mô hình tự viết [1].", cosine=0.7):
+    env.pipe.answer = lambda q, ctx=None, config=None, mode=None, on_phase=None: SimpleNamespace(to_dict=lambda: ar(
+        question=q, answer=answer, behavior="refuse", reason=reason, citations=cites(), checks={"relevance_gate": {"max_dense_cosine": cosine, "max_bm25": 30.0}}))
+
+
+def test_refusal_uses_fixed_template_and_persists(env):
+    _refusal(env, "citation_failed", "Mình chưa chắc chắn.\n[1] nguồn")
+    m = chat(env, "Học phí học lại?").json()
+    assert m["status"] == "no_source" and m["refusal_kind"] == "not_found" and m["citations"] == []
+    assert m["answer"] == RF.message_for("not_found", "hoc_phi", RCFG) and "Phòng Tài chính – Kế toán" in m["answer"] and "chắc chắn" not in m["answer"]
+    d = env.c.get(f"/api/conversations/{m['conversation_id']}", params={"session_id": SID}).json()["messages"][0]
+    assert d["refusal_kind"] == "not_found" and d["answer"] == m["answer"]
+    _refusal(env, "low_score", cosine=0.2)
+    o = chat(env, "Thời tiết hôm nay?").json()
+    assert o["refusal_kind"] == "out_of_scope" and o["answer"] == "Mình chỉ trả lời câu hỏi học vụ của Trường Đại học Thăng Long (quy chế, học phí, lịch thi, học bổng…)."
+    assert "Phòng" not in o["answer"]
+    _refusal(env, "personal_info", cosine=None)
+    p = chat(env, "Điểm của Nguyễn Văn An?").json()
+    assert p["refusal_kind"] == "personal_info" and p["answer"].startswith("Mình không thể tra cứu thông tin cá nhân")
+
+
+def test_ok_and_need_khoa_have_no_refusal_kind(env):
+    assert "refusal_kind" not in chat(env).json()
+    assert "refusal_kind" not in chat(env, "Tín chỉ tối đa mỗi học kỳ?").json()
+
+
+def test_sse_streams_the_template(env):
+    _refusal(env, "not_in_context")
+    r = env.c.post("/api/chat", json={"session_id": SID, "question": "x?"}, headers={"Accept": "text/event-stream"})
+    blocks = [b.split("\n") for b in r.text.strip().split("\n\n")]
+    done = json.loads(blocks[-1][1][6:])
+    text = "".join(json.loads(b[1][6:])["text"] for b in blocks if b[0] == "event: delta")
+    assert text == done["answer"] and "mô hình tự viết" not in r.text
+
+
+# ------------------------------------------------------------------------------------------------ quyền riêng tư
+@pytest.mark.parametrize("raw,masked", [
+    ("Em là A47752 muốn hỏi", "Em là *** muốn hỏi"), ("mã a12345.", "mã ***."), ("gọi 0912345678 nhé", "gọi *** nhé"), ("sđt 0912 345 678, 0912.345.678", "sđt ***, ***"),
+    ("+84 912 345 678", "***"), ("ĐT: 024 3858 7346.", "ĐT: ***."),
+    ("Học phí 1.500.000 đồng, 650.000đ", "Học phí 1.500.000 đồng, 650.000đ"), ("Quyết định 0123/QĐ-ĐHTL ngày 01/09/2025", "Quyết định 0123/QĐ-ĐHTL ngày 01/09/2025"),
+    ("mã học phần CS12345 và A123456", "mã học phần CS12345 và A123456"), ("năm học 2025 - 2026", "năm học 2025 - 2026"),
+])
+def test_mask(raw, masked):
+    assert PV.mask(raw) == masked
+
+
+def test_stored_text_is_masked_but_pipeline_and_response_are_not(env, tmp_path):
+    env.deps._store = Store(tmp_path / "app.db")
+    q = "Em là A47752, số 0912345678, học phí học lại bao nhiêu?"
+    env.pipe.answer = lambda qq, ctx=None, config=None, mode=None, on_phase=None: (env.pipe.calls.append((qq, ctx)),
+                                                                                  SimpleNamespace(to_dict=lambda: ar(question=qq, answer="Bạn A47752 liên hệ 0987654321 [1].", citations=cites())))[1]
+    m = chat(env, q).json()
+    assert env.pipe.calls[-1][0] == q and m["question"] == q and "0987654321" in m["answer"]
+    d = env.c.get(f"/api/conversations/{m['conversation_id']}", params={"session_id": SID}).json()
+    assert d["messages"][0]["question"] == "Em là ***, số ***, học phí học lại bao nhiêu?" and d["messages"][0]["answer"] == "Bạn *** liên hệ *** [1]."
+    assert "A47752" not in d["title"] and "***" in d["title"]
+    env.c.post("/api/feedback", json={"message_id": m["message_id"], "session_id": SID, "vote": "down", "note": "mã A47752"})
+    dump = "\n".join(env.deps.store.db.iterdump())
+    assert not any(s in dump for s in ("A47752", "0912345678", "0987654321"))
+
+
+def test_delete_removes_messages_and_feedback_but_keeps_test_candidates(env, tmp_path):
+    env.deps._store = Store(tmp_path / "app.db")
+    m = chat(env, "Câu bí mật xyzzy?").json()
+    fid = env.c.post("/api/feedback", json={"message_id": m["message_id"], "session_id": SID, "vote": "down"}).json()["feedback_id"]
+    h = admin_h(env)
+    env.c.patch(f"/api/admin/feedback/{fid}", json={"in_test_set": True}, headers=h)
+    other = chat(env, "của người khác", sid=OTHER).json()
+    assert env.c.delete(f"/api/conversations/{m['conversation_id']}", params={"session_id": OTHER}).status_code == 404
+    assert env.c.delete(f"/api/conversations/{m['conversation_id']}", params={"session_id": SID}).status_code == 200
+    db = env.deps.store.db
+    assert [db.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in ("conversations", "messages", "feedback")] == [1, 1, 0]
+    for f in tmp_path.glob("app.db*"):
+        assert "xyzzy".encode() not in f.read_bytes(), f.name   # không còn trong file lẫn -wal
+    cand = (env.tmp / "eval" / "feedback_candidates.jsonl").read_text(encoding="utf-8")
+    assert "xyzzy" in cand and len(cand.strip().splitlines()) == 1
+    assert env.c.get("/api/admin/feedback", headers=h).json()["items"] == []
+    assert env.c.delete("/api/conversations", params={"session_id": OTHER}).json()["deleted"] == 1
+    assert db.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 0 and other["message_id"]
+
+
+def test_deleting_does_not_reset_daily_budget(env):
+    chat(env)
+    spent = env.deps.store.usd_today()
+    assert spent > 0
+    env.c.delete("/api/conversations", params={"session_id": SID})
+    assert env.deps.store.usd_today() == spent
+
+
+def test_conversation_deleted_while_answering_is_not_saved(env):
+    cid = chat(env).json()["conversation_id"]
+    answer = env.pipe.answer
+    env.pipe.answer = lambda *a, **k: (env.deps.store.delete_conversation(cid, SID), answer(*a, **k))[1]
+    assert chat(env, "câu đang chờ", conversation_id=cid).status_code == 404
+    assert env.deps.store.db.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 0
+
+
+def _age(store, cid, days):
+    store._x("UPDATE conversations SET updated_at=? WHERE id=?", ((datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds"), cid))
+
+
+def test_retention_purge(env):
+    old, fresh = chat(env).json()["conversation_id"], chat(env, "mới").json()["conversation_id"]
+    soft = chat(env, "xóa mềm cũ").json()["conversation_id"]
+    env.deps.store._x("UPDATE conversations SET deleted_at='2026-01-01' WHERE id=?", (soft,))
+    _age(env.deps.store, old, 31)
+    _age(env.deps.store, fresh, 29)
+    assert env.deps.retention_days == 30 and env.deps.purge_expired() == 2
+    assert [c["conversation_id"] for c in env.c.get("/api/conversations", params={"session_id": SID}).json()] == [fresh]
+    assert env.deps.store.db.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 1
+    env.deps.cfg["retention_days"] = 0
+    _age(env.deps.store, fresh, 999)
+    assert env.deps.purge_expired() == 0
+
+
+def test_purge_runs_at_startup_and_repeats(env):
+    cid = chat(env).json()["conversation_id"]
+    _age(env.deps.store, cid, 40)
+    with env.c:
+        assert env.deps.store.db.execute("SELECT COUNT(*) FROM conversations").fetchone()[0] == 0
+
+    async def run():
+        n = []
+        task = asyncio.create_task(_purge_daily(SimpleNamespace(purge_expired=lambda: n.append(1)), every=0.01))
+        await asyncio.sleep(0.2)
+        task.cancel()
+        return len(n)
+
+    assert asyncio.run(run()) >= 2
+
+
+def test_injected_pipeline_without_deps_never_touches_real_db(monkeypatch):
+    monkeypatch.setattr(AppDeps, "purge_expired", lambda self: pytest.fail("không được dọn app.db thật trong test"))
+    with TestClient(create_app(FakePipeline(), health_fn=lambda: {})):
+        pass
+
+
+def test_privacy_info(env):
+    r = env.c.get("/api/privacy-info").json()
+    assert r["retention_days"] == 30 and r["title"] and all(set(x) == {"heading", "paragraphs"} and all(isinstance(p, str) for p in x["paragraphs"]) for x in r["sections"])
+    text = {x["heading"]: " ".join(x["paragraphs"]) for x in r["sections"]}
+    assert "30 ngày" in text["Thời gian lưu"] and "***" in text["Dữ liệu được lưu"] and "OpenAI" in text["Dịch vụ bên ngoài"] and "xóa hẳn" in text["Xóa dữ liệu"]

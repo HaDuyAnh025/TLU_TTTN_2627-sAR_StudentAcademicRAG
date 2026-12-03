@@ -1,0 +1,30 @@
+# Lời từ chối CỐ ĐỊNH của tầng API (AnswerMessage.refusal_kind). Chỉ đổi câu chữ hiển thị: KHÔNG đổi hành vi trả lời/từ chối,
+# ngưỡng cổng, prompt hay retrieval của pipeline. /api/ask không dùng file này.
+
+# Xếp out_of_scope khi: reason = low_score và max_dense_cosine dưới số này, HOẶC câu hỏi nhắc trường/học viện khác.
+out_of_scope_max_dense_cosine: 0.40
+
+# Tên theo sau "đại học | ĐH | học viện | cao đẳng" (viết hoa) mà KHÔNG phải trường khác
+own_school_names: ["thăng long", "tl"]
+not_school_names: ["chính", "hệ", "ngành", "khóa", "khoá", "liên thông", "văn bằng", "vlvh", "vừa"]   # vd "đại học Chính quy", "đại học Khóa 38"
+
+messages:
+  personal_info: >-
+    Mình không thể tra cứu thông tin cá nhân của từng sinh viên (điểm, kết quả học tập, học phí, cảnh báo học vụ, thôi học…).
+    Bạn vui lòng đăng nhập cổng thông tin sinh viên của Trường để xem thông tin của mình, hoặc liên hệ Phòng Đào tạo để được hỗ trợ.
+  out_of_scope: "Mình chỉ trả lời câu hỏi học vụ của Trường Đại học Thăng Long (quy chế, học phí, lịch thi, học bổng…)."
+  not_found: >-
+    Mình chưa tìm thấy thông tin này trong các văn bản của Trường. Bạn có thể liên hệ {department} để được hỗ trợ.
+    Bạn thử hỏi cụ thể hơn: nêu khóa, học kỳ hoặc mã học phần.
+
+# not_found: phòng phụ trách theo doc_type của chunk top-1
+departments:
+  hoc_phi: "Phòng Tài chính – Kế toán"
+  quy_che: "Phòng Đào tạo"
+  ctdt: "Phòng Đào tạo"
+  ke_hoach: "Phòng Đào tạo"
+  lich_thi: "Phòng Đào tạo"
+  tkb: "Phòng Đào tạo"
+  quy_trinh: "Phòng Đào tạo"
+  hoc_bong: "Phòng Công tác Chính trị – Sinh viên"
+default_department: "Phòng Tiếp sinh viên"

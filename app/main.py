@@ -7,6 +7,8 @@ Hợp đồng cho frontend Next.js (/api/chat, /api/conversations, /api/feedback
 """
 from __future__ import annotations
 
+import asyncio
+import logging
 import os
 import sys
 import threading
@@ -20,6 +22,8 @@ from fastapi import FastAPI, HTTPException  # noqa: E402
 from fastapi.responses import FileResponse  # noqa: E402
 from pydantic import BaseModel, Field  # noqa: E402
 
+log = logging.getLogger("sar.app")
+PURGE_EVERY_S = 24 * 3600
 STATIC = Path(__file__).resolve().parent / "static"
 Bac = Literal["dai_hoc", "lien_thong", "vua_lam_vua_hoc", "sau_dai_hoc", "ngan_han"]
 
@@ -77,11 +81,25 @@ def _default_health() -> dict:
     return out
 
 
+async def _purge_once(deps) -> None:
+    try:
+        await asyncio.to_thread(deps.purge_expired)
+    except Exception as e:  # noqa: BLE001  (lỗi dọn dữ liệu không được làm sập API)
+        log.error("Không dọn được hội thoại quá hạn: %s", type(e).__name__)
+
+
+async def _purge_daily(deps, every: float = PURGE_EVERY_S) -> None:
+    while True:
+        await asyncio.sleep(every)
+        await _purge_once(deps)
+
+
 def create_app(pipeline=None, health_fn=None, warmup: bool | None = None, deps=None) -> FastAPI:
     """warmup: khởi động trước khi nhận yêu cầu (pyvi, tiktoken, Qdrant, client OpenAI, reranker nếu bật) để yêu cầu đầu tiên không bị cold start.
     Mặc định chỉ bật khi dùng pipeline thật (không inject); thời gian warm-up báo ở /api/health và KHÔNG tính vào latency của từng câu."""
     state = {"pipeline": pipeline, "warmup": None}
     do_warm = (pipeline is None) if warmup is None else warmup
+    do_purge = pipeline is None or deps is not None   # test chỉ inject pipeline thì không được đụng data/app/app.db
 
     lock = threading.Lock()
 
@@ -96,7 +114,13 @@ def create_app(pipeline=None, health_fn=None, warmup: bool | None = None, deps=N
     async def lifespan(_app):
         if do_warm:
             state["warmup"] = get_pipeline().warmup()
+        task = None
+        if do_purge:
+            await _purge_once(app_deps)
+            task = asyncio.create_task(_purge_daily(app_deps))
         yield
+        if task:
+            task.cancel()
 
     app = FastAPI(title="sAR - Trợ lý tra cứu học vụ", version="1", lifespan=lifespan)
 
@@ -126,7 +150,8 @@ def create_app(pipeline=None, health_fn=None, warmup: bool | None = None, deps=N
 
     # Hợp đồng SPEC mục 6 (chat/SSE, hội thoại, phản hồi, file gốc, quản trị): xem app/routes.py và docs/api_contract.md
     from app.routes import AppDeps, qdrant_indexed_docs, register
-    register(app, deps or AppDeps(indexed_docs_fn=qdrant_indexed_docs), get_pipeline)
+    app_deps = deps or AppDeps(indexed_docs_fn=qdrant_indexed_docs)
+    register(app, app_deps, get_pipeline)
 
     return app
 

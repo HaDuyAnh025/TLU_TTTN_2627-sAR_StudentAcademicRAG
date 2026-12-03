@@ -12,6 +12,8 @@ daily_budget_usd: 2.0                    # vượt thì 503 {code: budget_exceed
 
 admin: {jwt_hours: 8}
 
+retention_days: 30                       # tự xóa hẳn hội thoại không hoạt động quá số ngày này (lúc khởi động và mỗi 24 giờ); <= 0: tắt
+
 # Nguồn dữ liệu để phục vụ file gốc và danh sách tài liệu (chỉ ĐỌC)
 raw_files_dir: data/raw/files            # thư mục gốc của file PDF/DOCX/ảnh; chỉ phục vụ file nằm TRONG thư mục này
 chunks_dir: data/processed/chunks        # bộ chunk đóng băng (FROZEN.md); dùng đếm chunk và liệt kê chunk của tài liệu

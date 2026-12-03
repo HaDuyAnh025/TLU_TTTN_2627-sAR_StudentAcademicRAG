@@ -1,4 +1,5 @@
-"""Lưu trữ ứng dụng bằng SQLite chuẩn (hội thoại, tin nhắn, phản hồi, hàng chờ tải lên). Tạo bảng khi khởi động; xóa hội thoại = soft delete.
+"""Lưu trữ ứng dụng bằng SQLite chuẩn (hội thoại, tin nhắn, phản hồi, hàng chờ tải lên). Tạo bảng khi khởi động.
+Xóa hội thoại = xóa hẳn tin nhắn + phản hồi liên quan. Mã sinh viên / số điện thoại bị che trước khi lưu (privacy.mask).
 
 Mọi hàm đều nhận session_id khi thao tác trên dữ liệu của sinh viên: hội thoại của session khác coi như không tồn tại (trả None/0).
 """
@@ -9,8 +10,10 @@ import sqlite3
 import threading
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+from rag.app_store.privacy import mask
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS conversations (
@@ -29,6 +32,7 @@ CREATE TABLE IF NOT EXISTS feedback (
 CREATE TABLE IF NOT EXISTS upload_queue (
   id TEXT PRIMARY KEY, file_path TEXT, url TEXT, title TEXT NOT NULL, category TEXT NOT NULL, effective_date TEXT, replace_existing INTEGER NOT NULL DEFAULT 0,
   status TEXT NOT NULL, step INTEGER, error_message TEXT, created_at TEXT NOT NULL, file_name TEXT, file_size INTEGER);
+CREATE TABLE IF NOT EXISTS usage_ledger (at TEXT NOT NULL, cost_usd REAL NOT NULL);
 """
 
 
@@ -58,12 +62,36 @@ class Store:
         self.db.row_factory = sqlite3.Row
         with self._lock:
             self.db.execute("PRAGMA journal_mode=WAL")
+            self.db.execute("PRAGMA secure_delete=ON")   # nội dung đã xóa bị ghi đè trong file
+            new_ledger = not self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='usage_ledger'").fetchone()
             self.db.executescript(SCHEMA)
-            if "user_ctx_json" not in {r["name"] for r in self.db.execute("PRAGMA table_info(messages)").fetchall()}:
-                self.db.execute("ALTER TABLE messages ADD COLUMN user_ctx_json TEXT")   # DB tạo trước khi có cột này
+            have = {r["name"] for r in self.db.execute("PRAGMA table_info(messages)").fetchall()}
+            for col in ("user_ctx_json", "refusal_kind"):   # DB tạo trước khi có cột này
+                if col not in have:
+                    self.db.execute(f"ALTER TABLE messages ADD COLUMN {col} TEXT")
+            if new_ledger:   # chuyển chi phí đã có sang sổ riêng, để xóa hội thoại không làm mất hạn mức ngày
+                for r in self.db.execute("SELECT created_at, usage_json FROM messages").fetchall():
+                    self._ledger(r["created_at"], _l(r["usage_json"]))
             self.db.commit()
 
     # ------------------------------------------------------------------ nội bộ
+    def _ledger(self, at: str, usage: dict | None) -> None:
+        cost = float((usage or {}).get("cost_usd") or 0)
+        if cost:
+            self.db.execute("INSERT INTO usage_ledger(at, cost_usd) VALUES(?,?)", (at, cost))
+
+    def _purge(self, where: str, args=()) -> int:
+        """Xóa hẳn các hội thoại thỏa `where` cùng tin nhắn và phản hồi, trong MỘT giao dịch. Trả số hội thoại đã xóa."""
+        sel = f"SELECT id FROM conversations WHERE {where}"
+        with self._lock:
+            with self.db:
+                self.db.execute(f"DELETE FROM feedback WHERE message_id IN (SELECT id FROM messages WHERE conversation_id IN ({sel}))", args)
+                self.db.execute(f"DELETE FROM messages WHERE conversation_id IN ({sel})", args)
+                n = self.db.execute(f"DELETE FROM conversations WHERE {where}", args).rowcount
+            if n:
+                self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()   # không để lại bản cũ trong file -wal
+            return n
+
     def _q(self, sql: str, args=()):
         with self._lock:
             return self.db.execute(sql, args).fetchall()
@@ -78,7 +106,7 @@ class Store:
     def create_conversation(self, session_id: str, title: str, user_ctx: dict | None = None) -> dict:
         cid, t = new_id("conv"), now_iso()
         self._x("INSERT INTO conversations(id,session_id,title,user_ctx_json,created_at,updated_at) VALUES(?,?,?,?,?,?)",
-                (cid, session_id, title, json.dumps(user_ctx or {}, ensure_ascii=False), t, t))
+                (cid, session_id, mask(title), json.dumps(user_ctx or {}, ensure_ascii=False), t, t))
         return self.get_conversation(cid, session_id)
 
     def get_conversation(self, cid: str, session_id: str) -> dict | None:
@@ -100,27 +128,41 @@ class Store:
         self._x("UPDATE conversations SET updated_at=? WHERE id=?", (now_iso(), cid))
 
     def delete_conversation(self, cid: str, session_id: str) -> bool:
-        return self._x("UPDATE conversations SET deleted_at=? WHERE id=? AND session_id=? AND deleted_at IS NULL", (now_iso(), cid, session_id)) > 0
+        return self._purge("id=? AND session_id=?", (cid, session_id)) > 0
 
     def delete_all_conversations(self, session_id: str) -> int:
-        return self._x("UPDATE conversations SET deleted_at=? WHERE session_id=? AND deleted_at IS NULL", (now_iso(), session_id))
+        return self._purge("session_id=?", (session_id,))
+
+    def purge_expired(self, retention_days: int, now: datetime | None = None) -> int:
+        """Xóa hẳn hội thoại không hoạt động quá retention_days (<= 0: không xóa theo tuổi), và các bản ghi xóa mềm còn lại từ trước."""
+        if retention_days <= 0:
+            return self._purge("deleted_at IS NOT NULL")
+        cutoff = ((now or datetime.now(timezone.utc)) - timedelta(days=retention_days)).isoformat(timespec="seconds")
+        return self._purge("updated_at < ? OR deleted_at IS NOT NULL", (cutoff,))
 
     # ------------------------------------------------------------------ tin nhắn
     def add_message(self, cid: str, question: str, answer: str, citations: list, status: str, reason: str | None, clarify: dict | None,
-                    retrieval_meta: dict | None, usage: dict | None, user_ctx: dict | None = None) -> dict:
+                    retrieval_meta: dict | None, usage: dict | None, user_ctx: dict | None = None, refusal_kind: str | None = None) -> dict | None:
+        """question/answer được che trước khi lưu. Trả None nếu hội thoại đã bị xóa trong lúc đang trả lời (không lưu nội dung)."""
         mid, t = new_id("msg"), now_iso()
-        self._x("INSERT INTO messages(id,conversation_id,question,answer,citations_json,status,reason,clarify_json,retrieval_meta_json,usage_json,created_at,user_ctx_json)"
-                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", (mid, cid, question, answer, json.dumps(citations, ensure_ascii=False), status, reason, _j(clarify),
-                                                     _j(retrieval_meta), _j(usage), t, _j(user_ctx or {})))
-        self.touch_conversation(cid)
-        return self._msg(self._q("SELECT * FROM messages WHERE id=?", (mid,))[0])
+        with self._lock:
+            with self.db:
+                self._ledger(t, usage)   # chi phí đã phát sinh: luôn ghi
+            if not self._q("SELECT 1 FROM conversations WHERE id=?", (cid,)):
+                return None
+            self._x("INSERT INTO messages(id,conversation_id,question,answer,citations_json,status,reason,clarify_json,retrieval_meta_json,usage_json,created_at,user_ctx_json,refusal_kind)"
+                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", (mid, cid, mask(question), mask(answer), json.dumps(citations, ensure_ascii=False), status, reason, _j(clarify),
+                                                           _j(retrieval_meta), _j(usage), t, _j(user_ctx or {}), refusal_kind))
+            self.touch_conversation(cid)
+            return self._msg(self._q("SELECT * FROM messages WHERE id=?", (mid,))[0])
 
     @staticmethod
     def _msg(r) -> dict:
         return {"message_id": r["id"], "conversation_id": r["conversation_id"], "question": r["question"], "answer": r["answer"],
                 "citations": json.loads(r["citations_json"] or "[]"), "status": r["status"], "reason": r["reason"], "clarify": _l(r["clarify_json"]),
                 "retrieval_meta": _l(r["retrieval_meta_json"]), "usage": _l(r["usage_json"]), "created_at": r["created_at"], "replaced_by": r["replaced_by"],
-                "user_ctx": _l(r["user_ctx_json"]) or {}}
+                "user_ctx": _l(r["user_ctx_json"]) or {},
+                "refusal_kind": r["refusal_kind"]}
 
     def list_messages(self, cid: str, include_replaced: bool = False) -> list[dict]:
         sql = "SELECT * FROM messages WHERE conversation_id=?" + ("" if include_replaced else " AND replaced_by IS NULL") + " ORDER BY created_at, rowid"
@@ -144,14 +186,11 @@ class Store:
     def usd_today(self) -> float:
         """Tổng chi phí LLM (USD) của các tin nhắn tạo trong ngày hiện tại (giờ máy chủ; created_at lưu UTC nên so theo ngày UTC)."""
         day = datetime.now(timezone.utc).date().isoformat()
-        tot = 0.0
-        for r in self._q("SELECT usage_json FROM messages WHERE created_at >= ?", (day,)):
-            u = _l(r["usage_json"]) or {}
-            tot += float(u.get("cost_usd") or 0)
-        return tot
+        return float(self._q("SELECT COALESCE(SUM(cost_usd), 0) AS s FROM usage_ledger WHERE at >= ?", (day,))[0]["s"])
 
     # ------------------------------------------------------------------ phản hồi
     def upsert_feedback(self, message_id: str, session_id: str, vote: str, reason: str | None, note: str | None) -> dict:
+        note = mask(note)
         with self._lock:
             old = self._q("SELECT id FROM feedback WHERE message_id=? AND session_id=?", (message_id, session_id))
             if old:
