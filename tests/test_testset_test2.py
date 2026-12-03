@@ -1,4 +1,4 @@
-"""Bộ riêng test2: quy tắc chia, đóng băng, bộ chấm (history, log truy hồi, chia nhom/source_tag). Dùng đồ giả, không Qdrant/mạng."""
+"""Bộ riêng test2: quy tắc chia, đóng băng, bộ chấm (history, log truy hồi, báo theo nhom). Dùng đồ giả, không Qdrant/mạng."""
 from __future__ import annotations
 
 import sys
@@ -124,7 +124,16 @@ def test_retrieval_is_scored_on_the_query_actually_used(cls, passed, rewritten, 
     assert rr["history_passed"] is passed and rr["query_rewritten"] is rewritten and rr["metrics"]["recall@1"] == recall
     assert (rec["expected"], rec["actual"], rec["nhom"], rec["source_tag"]) == ("answer", "refuse", "tiep_noi", "AI viết")
     md = V.summary_md({"split": "dev2", "run": "r", "n": 1, "sha256": "0" * 64, "history_supported": passed}, {"v5_fuzzy": [rec]}, [rr])
-    assert "nhom=tiep_noi" in md and "source_tag=AI viết" in md and "x_001" in md
+    assert "nhom=tiep_noi" in md and "x_001" in md
+    assert md.count(V.SOURCE_TAG_NOTE) == 1 and "source_tag" not in md
+
+
+def test_report_groups_by_nhom_only():
+    recs = [{"id": "a", "nhom": "khong_dau", "source_tag": "Người viết"}, {"id": "b", "nhom": "ngan", "source_tag": "AI viết"}]
+    assert [name for name, _ in V.groups(recs)] == ["toàn bộ", "nhom=khong_dau", "nhom=ngan"]
+    md = V.summary_md({"split": "dev2", "run": "r", "n": 2, "sha256": "0" * 64, "history_supported": True}, {},
+                      [{**r, "metrics": None} for r in recs])   # báo cáo chỉ truy hồi cũng có dòng ghi chú
+    assert md.count(V.SOURCE_TAG_NOTE) == 1 and "source_tag" not in md and "Người viết]" in V.SOURCE_TAG_NOTE
 
 
 def test_no_retrieval_log_means_no_retrieval_score():

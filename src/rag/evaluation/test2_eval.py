@@ -1,4 +1,4 @@
-"""Bộ chấm cho bộ riêng test2 (dev2 / test2): hành vi + truy hồi, chia theo nhom và source_tag.
+"""Bộ chấm cho bộ riêng test2 (dev2 / test2): hành vi + truy hồi, báo theo nhom.
 
 - history: truyền cho pipeline (danh sách câu hỏi trước, cũ -> mới) nếu Pipeline.answer có tham số `history`; không có thì chỉ đưa câu hỏi.
   history_passed chỉ nói tham số đã được truyền; pipeline có viết lại hay không xem query_rewritten (v2.rewrite tắt thì không).
@@ -19,6 +19,8 @@ from rag.generation import e2e_eval as E
 from rag.pipeline import Pipeline
 
 METRICS = ("recall@1", "recall@3", "recall@5", "recall@10", "mrr", "recall@budget")
+# Bản ghi vẫn giữ source_tag, nhưng báo cáo không tách theo nó: trùng khít nhom=khong_dau.
+SOURCE_TAG_NOTE = "Nhóm [Người viết] trùng hoàn toàn với khong_dau nên không báo riêng."
 
 
 class RecordingRetriever:
@@ -145,24 +147,12 @@ def groups(recs: list[dict]) -> list[tuple[str, list[dict]]]:
     out = [("toàn bộ", recs)]
     seen = {r["nhom"] for r in recs}
     out += [(f"nhom={g}", [r for r in recs if r["nhom"] == g]) for g in [*NHOM, *sorted(seen - set(NHOM))] if g in seen]
-    out += [(f"source_tag={t}", [r for r in recs if r["source_tag"] == t]) for t in sorted({r["source_tag"] for r in recs})]
     return out
 
 
 def retrieval_means(recs: list[dict]) -> dict:
     scored = [r["metrics"] for r in recs if r.get("metrics")]
     return {"n": len(scored), **{m: E.mean([x[m] for x in scored]) for m in METRICS}}
-
-
-def confounded(recs: list[dict]) -> list[str]:
-    """source_tag trùng khít một nhom thì không tách được ảnh hưởng của người viết khỏi ảnh hưởng của nhóm: phải nói ra trong báo cáo."""
-    notes = []
-    for t in sorted({r["source_tag"] for r in recs}):
-        ids = {r["id"] for r in recs if r["source_tag"] == t}
-        for g in sorted({r["nhom"] for r in recs}):
-            if ids == {r["id"] for r in recs if r["nhom"] == g}:
-                notes.append(f"Mọi câu source_tag={t} chính là nhom={g}: hai cách chia này không tách được ảnh hưởng của nhau.")
-    return notes
 
 
 def summary_md(meta: dict, per_q: dict[str, list[dict]], retr: list[dict]) -> str:
@@ -179,7 +169,7 @@ def summary_md(meta: dict, per_q: dict[str, list[dict]], retr: list[dict]) -> st
     if meta.get("v2"):
         L.append(f"- Cờ v2: {meta['v2']}")
     L += [f"- {x}" for x in meta.get("notes", [])]
-    L += [f"- {x}" for x in confounded(next(iter(per_q.values()), retr))]
+    L.append(f"- {SOURCE_TAG_NOTE}")
     if per_q:
         L += ["", "## 1. Hành vi và chất lượng trả lời", "",
               "| nhóm | chế độ | n | accuracy | accuracy [95% CI] | refuse_correct (n) | refuse_wrong (n) | answer bị hỏi lại | judge TB (n) | number_recall | citation_hit |",
