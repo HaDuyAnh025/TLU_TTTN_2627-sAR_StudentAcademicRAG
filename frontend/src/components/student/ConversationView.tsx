@@ -104,6 +104,12 @@ export function ConversationView({ conversationId }: { conversationId: string })
           if (window.location.pathname === `/c/${currentId}`) {
             window.history.replaceState(null, "", `/c/${realId}`);
           }
+          // Tiêu đề chính thức (backend cắt theo từ); lỗi thì giữ tiêu đề tạm, không ảnh hưởng câu trả lời.
+          getConversation(realId, getOrCreateSessionId())
+            .then((conversation) => {
+              if (conversation) setTitle(conversation.title);
+            })
+            .catch(() => {});
         }
         setMessages((prev) => [...prev, message]);
         setPending(null);
@@ -138,7 +144,8 @@ export function ConversationView({ conversationId }: { conversationId: string })
           setLoadState("not_found");
           return;
         }
-        setTitle(question.slice(0, 60));
+        // Tiêu đề tạm: cả câu hỏi, CSS tự cắt bằng "…" (không cắt giữa chữ).
+        setTitle(question);
         setLoadState("ready");
         void send(question);
         return;

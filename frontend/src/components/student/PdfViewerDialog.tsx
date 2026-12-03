@@ -19,20 +19,28 @@ export interface PdfViewerDialogProps {
 }
 
 /** Khung xem file gốc (chế độ thật). Mock không có file nên hiện đoạn văn của "trang". */
-function FileFrame({ citation }: { citation: Citation }) {
+function FileFrame({
+  citation,
+  onKind,
+}: {
+  citation: Citation;
+  onKind: (kind: FileKind) => void;
+}) {
   const [kind, setKind] = useState<FileKind | "loading" | "error">("loading");
 
   useEffect(() => {
     const controller = new AbortController();
     probeFile(citation.doc_id, controller.signal)
       .then((result) => {
-        if (!controller.signal.aborted) setKind(result);
+        if (controller.signal.aborted) return;
+        setKind(result);
+        onKind(result);
       })
       .catch(() => {
         if (!controller.signal.aborted) setKind("error");
       });
     return () => controller.abort();
-  }, [citation.doc_id]);
+  }, [citation.doc_id, onKind]);
 
   if (kind === "inline") {
     return (
@@ -64,6 +72,9 @@ export function PdfViewerDialog({ open, onOpenChange, citation }: PdfViewerDialo
   const { onOpenAutoFocus, onCloseAutoFocus } = useReturnFocus();
   const page = citation.page ?? "—";
   const fileName = citation.file ?? citation.title;
+  // "external": backend không phục vụ file gốc mà chuyển sang trang công khai của trường.
+  const [fileKind, setFileKind] = useState<FileKind | undefined>();
+  const external = !USE_MOCK && fileKind === "external";
 
   function handleDownload() {
     if (USE_MOCK) {
@@ -74,7 +85,10 @@ export function PdfViewerDialog({ open, onOpenChange, citation }: PdfViewerDialo
       return;
     }
     window.open(fileUrl(citation.doc_id, citation.page), "_blank", "noopener,noreferrer");
-    toast.success("Đã mở trong tab mới", `${fileName} · Trang ${page}`);
+    toast.success(
+      external ? "Đã mở trang gốc" : "Đã mở trong tab mới",
+      external ? "Trang công khai của trường được mở ở tab mới." : `${fileName} · Trang ${page}`,
+    );
   }
 
   return (
@@ -120,7 +134,7 @@ export function PdfViewerDialog({ open, onOpenChange, citation }: PdfViewerDialo
                 <p className="mb-3 max-h-24 overflow-y-auto whitespace-pre-line rounded-lg bg-bg-highlight px-4 py-3 text-body-sm text-text-primary">
                   {cleanExcerpt(citation.excerpt_highlight)}
                 </p>
-                {open ? <FileFrame citation={citation} /> : null}
+                {open ? <FileFrame citation={citation} onKind={setFileKind} /> : null}
               </>
             )}
           </div>
@@ -137,7 +151,7 @@ export function PdfViewerDialog({ open, onOpenChange, citation }: PdfViewerDialo
               }
               onClick={handleDownload}
             >
-              {USE_MOCK ? "Tải PDF" : "Mở trong tab mới"}
+              {USE_MOCK ? "Tải PDF" : external ? "Mở trang gốc" : "Mở trong tab mới"}
             </Button>
             <RadixDialog.Close asChild>
               <Button>Đóng</Button>

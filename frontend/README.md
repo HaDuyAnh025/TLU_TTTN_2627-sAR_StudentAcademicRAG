@@ -131,4 +131,4 @@ frontend/
 
 - Danh sách tài liệu không phân trang (khoảng 380 dòng).
 - Rời trang khi đang chờ trả lời thì request vẫn chạy tiếp (không hủy để tránh tạo trùng hội thoại); tải lại trang lúc đó sẽ gửi lại câu hỏi.
-- File CSV do backend xuất còn chữ "điểm …" trong cột `chunk_da_dung` (cần sửa ở backend).
+- "Đổi khóa" rồi tải lại trang trước khi hỏi câu tiếp theo sẽ quay về khóa cũ (backend chỉ lưu khóa khi có câu hỏi).
