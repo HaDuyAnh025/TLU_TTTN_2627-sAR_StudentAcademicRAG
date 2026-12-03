@@ -1,6 +1,8 @@
 """Cache câu trả lời (v2, mục D): SQLite dùng được từ nhiều luồng, TTL. Chỉ lưu khóa BĂM (không lưu câu hỏi) và kết quả trả lời.
 
-Khóa = hash(câu chuẩn + user_ctx + sha cấu hình + sha FROZEN): đổi cấu hình hay đổi dữ liệu thì không trúng cache cũ.
+Hai loại khóa, cùng gồm user_ctx + sha cấu hình + sha FROZEN (đổi cấu hình hay dữ liệu thì không trúng cache cũ):
+- khóa GỐC (raw_key): câu người dùng gõ (NFC, chữ thường, gộp khoảng trắng) + hash history; tra TRƯỚC mọi lần gọi LLM;
+- khóa CHUẨN (make_key): câu sau viết lại / chuẩn hóa; bắt được các cách gõ khác nhau của cùng một câu.
 """
 from __future__ import annotations
 
@@ -21,6 +23,10 @@ def make_key(canonical: str, user_ctx: dict | None, config_sha: str, frozen_sha:
 
 def sha_of(obj) -> str:
     return hashlib.sha256(json.dumps(obj, ensure_ascii=False, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+
+
+def raw_key(question: str, history: list[str], user_ctx: dict | None, config_sha: str, frozen_sha: str) -> str:
+    return make_key(question, user_ctx, f"{config_sha}|goc|{sha_of(list(history))}", frozen_sha)
 
 
 class AnswerCache:
@@ -45,11 +51,17 @@ class AnswerCache:
             row = self.db.execute("SELECT result_json FROM answers WHERE key=? AND created >= ?", (key, self.clock() - self.ttl)).fetchone()
         return json.loads(row[0]) if row else None
 
-    def put(self, key: str, result: dict) -> None:
+    def created(self, key: str) -> float | None:
+        with self._lock:
+            row = self.db.execute("SELECT created FROM answers WHERE key=?", (key,)).fetchone()
+        return row[0] if row else None
+
+    def put(self, key: str, result: dict, created: float | None = None) -> None:
+        """created: giữ tuổi của mục gốc khi chép sang khóa khác (không kéo dài TTL)."""
         with self._lock:
             self.purge()
             with self.db:
-                self.db.execute("INSERT OR REPLACE INTO answers(key, created, result_json) VALUES (?,?,?)", (key, self.clock(), json.dumps(result, ensure_ascii=False, default=str)))
+                self.db.execute("INSERT OR REPLACE INTO answers(key, created, result_json) VALUES (?,?,?)", (key, self.clock() if created is None else created, json.dumps(result, ensure_ascii=False, default=str)))
 
     def close(self) -> None:
         with self._lock:

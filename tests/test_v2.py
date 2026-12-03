@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
@@ -250,7 +251,7 @@ def test_what_gets_cached(tmp_path, question, retriever, llm, cached):
     p = mk(CACHE_ON, llm, retriever, cache=AnswerCache(tmp_path / "c.sqlite"))
     r = p.answer(question, use_cache=True)
     n = p.cache.db.execute("SELECT COUNT(*) FROM answers").fetchone()[0]
-    assert n == (cached if cached is not None else int(r.behavior != "ask_clarify"))
+    assert n == 2 * (cached if cached is not None else int(r.behavior != "ask_clarify"))   # khóa gốc + khóa chuẩn
     assert question not in "".join(row[0] for row in p.cache.db.execute("SELECT result_json FROM answers"))
 
 
@@ -320,3 +321,58 @@ def test_paired_diff():
     b = [{"id": str(i), "expected": "answer", "actual": "answer"} for i in range(10)]
     mean, lo, hi = V2.paired_diff(a, b)
     assert mean == 0.5 and 0 < lo <= mean <= hi <= 1
+
+
+# ------------------------------------------------------------------ cache theo câu gốc (trước mọi lần gọi LLM)
+ALL_ON = {"rewrite": {"enabled": True, "max_history": 3}, "normalize": {"mode": "b1"}, **CACHE_ON}
+
+
+class SlowLLM(FakeLLM):
+    def chat(self, *a, **k):
+        time.sleep(0.3)   # mỗi lần gọi LLM chậm hơn ngưỡng 200 ms
+        return super().chat(*a, **k)
+
+
+@pytest.mark.parametrize("history", [None, ["Quy chế quy định điểm đạt thế nào?"]])
+def test_repeated_question_hits_without_llm_under_200ms(tmp_path, history):
+    llm, ret = SlowLLM(rewrite="Điểm đạt của học phần là bao nhiêu?", normalize=lambda s: "Điểm đạt là bao nhiêu?"), FakeRetriever()
+    p = mk(ALL_ON, llm, ret, cache=AnswerCache(tmp_path / "c.sqlite"))
+    p.config_sha()   # app làm bước này lúc warm-up
+    a = p.answer("Diem dat?", {"khoa": 38}, history=history, use_cache=True)
+    n_llm, n_ret = len(llm.calls), len(ret.calls)
+    t = time.perf_counter()
+    b = p.answer("  DIEM   dat? ", {"khoa": 38}, history=history, use_cache=True)
+    assert time.perf_counter() - t < 0.2
+    assert len(llm.calls) == n_llm and len(ret.calls) == n_ret and b.usage["calls"] == 0 and b.checks["cache_hit"] is True
+    assert (b.answer, b.behavior, b.citations) == (a.answer, a.behavior, a.citations)
+
+
+def test_raw_key_depends_on_history_and_ctx_and_falls_back_to_canonical(tmp_path):
+    now = [time.time()]
+    llm, ret = FakeLLM(rewrite="Điểm đạt là bao nhiêu?", normalize=lambda s: "Điểm đạt là bao nhiêu?"), FakeRetriever()
+    cache = AnswerCache(tmp_path / "c.sqlite", clock=lambda: now[0])
+    p = mk(ALL_ON, llm, ret, cache=cache)
+    p.answer("diem dat?", use_cache=True)
+    first_written = now[0]
+    now[0] += 1000
+    r = p.answer("diem dat?", history=["Câu trước?"], use_cache=True)      # history khác: trượt khóa gốc, vẫn gọi LLM, trúng khóa chuẩn
+    assert r.checks["cache_hit"] is True and r.usage["calls"] == 2 and len(ret.calls) == 1
+    n_llm = len(llm.calls)
+    again = p.answer("diem dat?", history=["Câu trước?"], use_cache=True)   # đã chép sang khóa gốc: không gọi LLM nữa
+    assert again.usage["calls"] == 0 and len(llm.calls) == n_llm and len(ret.calls) == 1
+    assert [row[0] for row in cache.db.execute("SELECT DISTINCT created FROM answers")] == [first_written]   # chép khóa giữ tuổi cũ (không kéo dài TTL)
+    p.answer("diem dat?", {"khoa": 39}, use_cache=True)                      # user_ctx khác: truy hồi lại
+    assert len(ret.calls) == 2
+
+
+def test_raw_hit_keeps_refusal_classification_without_storing_question(tmp_path):
+    from rag.app_store import mapping as MP
+
+    llm = FakeLLM(normalize=lambda s: "Học phí Đại học Ngoại thương?")
+    p = mk({"normalize": {"mode": "b1"}, **CACHE_ON}, llm, FakeRetriever(dense=0.6, bm25=1.0), cache=AnswerCache(tmp_path / "c.sqlite"))
+    first, second = (p.answer("hp dh ngoai thuong?", use_cache=True).to_dict() for _ in range(2))
+    assert second["checks"]["cache_hit"] is True and "normalize" not in second["retrieval"]
+    kinds = [MP.message_fields(x, None, {})["refusal_kind"] for x in (first, second)]
+    assert kinds == ["out_of_scope", "out_of_scope"]
+    dump = "".join(row[0] for row in p.cache.db.execute("SELECT result_json FROM answers"))
+    assert "Ngoại thương" not in dump and "ngoai thuong" not in dump

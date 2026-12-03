@@ -16,11 +16,12 @@ from pathlib import Path
 
 from rag.generation import guardrails as G
 from rag.app_store import privacy as PV
+from rag.app_store import refusals as RF
 from rag.config import ROOT, load_config
 from rag.generation import prompts as P
 from rag.generation import query_rewrite as QR
 from rag.generation import versions as V
-from rag.generation.answer_cache import make_key
+from rag.generation.answer_cache import make_key, raw_key
 from rag.generation.llm import OpenAILLM, cost_usd, llm_config
 
 BEHAVIORS = ("answer", "refuse", "ask_clarify", "multi_version")
@@ -186,6 +187,8 @@ class Pipeline:
         step("qdrant_bm25_query", qdrant)
         if hasattr(self.llm, "_get_client"):
             step("openai_client", self.llm._get_client)
+        if self.v2("answer_cache").get("enabled"):
+            step("answer_cache", lambda: (self.cache, self.config_sha()))   # để câu trúng cache đầu tiên cũng nhanh
         if "rerank" in str(rcfg.get("mode", "")):
             step("reranker", lambda: self.retriever.reranker)
         out["total"] = round(sum(v for v in out.values() if isinstance(v, float)), 3)
@@ -375,9 +378,19 @@ class Pipeline:
         rw = self.v2("rewrite")
         # lượt trước là câu thông tin cá nhân (có tên người) thì không gửi cho LLM
         turns = [h for h in QR.user_turns(history) if not G.is_personal_query(h)[0]] if rw.get("enabled") else []
+        turns = turns[-int(rw.get("max_history", 3)):]
+
+        # D: tra cache bằng câu GỐC trước mọi lần gọi LLM; trúng thì trả luôn
+        cache = self.cache if use_cache and PV.mask(original) == original else None   # không cache câu có mã sinh viên / số điện thoại
+        sig = rkey = ckey = None
+        if cache is not None:
+            sig = (self.config_sha() + f"|{config}|{mode}", self.frozen_sha())
+            rkey = raw_key(original, turns, user_ctx, *sig)
+            if hit := cache.get(rkey):
+                return self._from_cache(hit, base, {}, calls, timings, t_all)
         if turns:   # A: viết lại thành câu độc lập
             t = time.perf_counter()
-            query, r, note = QR.rewrite(self.llm, query, turns[-int(rw.get("max_history", 3)):], user_ctx, int(rw.get("max_tokens", 120)))
+            query, r, note = QR.rewrite(self.llm, query, turns, user_ctx, int(rw.get("max_tokens", 120)))
             calls.append(r)
             timings["rewrite"] = round(time.perf_counter() - t, 4)
             pre.update({"rewrite": query, "rewrite_note": note})
@@ -393,10 +406,10 @@ class Pipeline:
             return blocked
         n_pre = len(calls)
 
-        key = None
-        if use_cache and self.cache is not None and PV.mask(original) == original:   # không cache câu có mã sinh viên / số điện thoại
-            key = make_key(query, user_ctx, self.config_sha() + f"|{config}|{mode}", self.frozen_sha())
-            if hit := self.cache.get(key):
+        if cache is not None:   # cách gõ khác nhưng cùng câu chuẩn
+            ckey = make_key(query, user_ctx, *sig)
+            if hit := cache.get(ckey):
+                cache.put(rkey, self._with_school_flag(hit, query), cache.created(ckey))
                 return self._from_cache(hit, base, pre, calls, timings, t_all)
 
         # retrieval + (b) cổng độ liên quan + (c) đa phiên bản
@@ -410,11 +423,13 @@ class Pipeline:
 
         def done(result: AnswerResult) -> AnswerResult:
             # chỉ cache câu trả lời và câu từ chối (status ok / no_source), không cache câu hỏi lại khóa
-            if key and result.behavior in ("answer", "multi_version", "refuse"):
+            if cache is not None and result.behavior in ("answer", "multi_version", "refuse"):
                 stored = result.to_dict()
                 stored.pop("question")
-                stored["retrieval"] = {k: v for k, v in stored["retrieval"].items() if k not in pre}
-                self.cache.put(key, stored)
+                stored["retrieval"] = {k: v for k, v in stored["retrieval"].items() if k not in pre}   # không giữ nội dung câu hỏi
+                stored = self._with_school_flag(stored, query)
+                cache.put(rkey, stored)
+                cache.put(ckey, stored)
             return result
 
         def refuse(msg: str, reason: str, followup=None, behavior="refuse") -> AnswerResult:
@@ -560,6 +575,13 @@ class Pipeline:
         timings["total"] = round(time.perf_counter() - t_all, 4)
         return done(AnswerResult(answer=text, behavior="multi_version" if multi else "answer", reason=None, citations=cites, checks=checks,
                                  retrieval=summary, usage=self._usage(calls), timings=timings, **base))
+
+    @staticmethod
+    def _with_school_flag(stored: dict, canonical: str) -> dict:
+        """Trúng khóa gốc thì không còn câu chuẩn: giữ lại MỘT cờ mà tầng API cần để phân loại từ chối (không giữ câu chữ)."""
+        if stored.get("behavior") != "refuse":
+            return stored
+        return {**stored, "retrieval": {**stored.get("retrieval", {}), "canonical_other_school": RF.mentions_other_school(canonical, RF.load())}}
 
     def _from_cache(self, hit: dict, base: dict, pre: dict, calls: list, timings: dict, t_all: float) -> AnswerResult:
         d = {**hit, **base}   # câu hỏi và thông tin prompt của lần này

@@ -94,7 +94,7 @@ Các event (`event:` + `data:` JSON): `status` `{phase: retrieving|deciding|gene
 
 ## 3b. Tính năng v2 (cờ trong `configs/v2.yaml`; ứng dụng đang bật: A + b1 + g0 + cache)
 `app_enabled: false` thì ứng dụng chạy lại v1. `/api/ask` dùng cùng pipeline với `/api/chat`.
-Không đổi hợp đồng. Khi bật: `POST /api/chat` gửi tối đa 3 câu hỏi trước của hội thoại (bản đã che, bỏ câu `personal_info`) cho bước viết lại câu; câu viết lại / câu chuẩn được ghi (đã che) vào `retrieval_meta`; cache câu trả lời (TTL 7 ngày, không dùng khi tạo lại, không cache câu cá nhân hay câu có mã sinh viên / số điện thoại). `/api/ask` không có history và không dùng cache.
+Không đổi hợp đồng. Khi bật: `POST /api/chat` gửi tối đa 3 câu hỏi trước của hội thoại (bản đã che, bỏ câu `personal_info`) cho bước viết lại câu; câu viết lại / câu chuẩn được ghi (đã che) vào `retrieval_meta`; cache câu trả lời (TTL 7 ngày, không dùng khi tạo lại, không cache câu cá nhân, câu hỏi lại khóa hay câu có mã sinh viên / số điện thoại). Cache được tra trước bằng câu người dùng gõ (+ `user_ctx` + các câu trước) nên câu lặp lại không gọi LLM; trượt thì tra tiếp theo câu chuẩn. Trong cùng một hội thoại các câu trước đã khác đi nên câu lặp lại thường chỉ trúng theo câu chuẩn. `/api/ask` không có history và không dùng cache.
 
 ## 4. Mã lỗi
 Mọi lỗi của các endpoint trên là JSON `{code, message}` (tiếng Việt, không lộ stack trace/khóa). `/api/ask` giữ định dạng cũ `{detail}`. Lỗi không lường trước ở bất kỳ endpoint nào khác cũng trả `500 internal_error` dạng JSON (có header CORS).

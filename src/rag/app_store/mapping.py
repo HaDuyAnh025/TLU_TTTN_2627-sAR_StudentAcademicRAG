@@ -144,6 +144,8 @@ def message_fields(res: dict, catalog, groups: dict, refusals: dict | None = Non
         cosine = ((res.get("checks") or {}).get("relevance_gate") or {}).get("max_dense_cosine")
         rt = res.get("retrieval") or {}   # v2: câu chuẩn / câu viết lại (có dấu, đủ ý) nếu có
         kind = RF.classify(reason, rt.get("normalize") or rt.get("rewrite") or res.get("question") or "", cosine, rcfg)
+        if kind == "not_found" and rt.get("canonical_other_school"):   # trúng cache theo câu gốc: không còn câu chuẩn, chỉ có cờ
+            kind = "out_of_scope"
         answer, cits = RF.message_for(kind, top_doc_type(res, catalog), rcfg), []
     usage = dict(res.get("usage") or {})
     usage["timings"] = res.get("timings")
