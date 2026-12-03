@@ -222,7 +222,7 @@ export function AddDocumentForm({ onClose }: AddDocumentFormProps) {
         ))}
       </div>
 
-      <div className="mt-5 grid gap-6 md:grid-cols-2">
+      <div className="mt-5 grid grid-cols-1 gap-6 md:grid-cols-2">
         <div>
           {tab === "file" ? (
             <>
