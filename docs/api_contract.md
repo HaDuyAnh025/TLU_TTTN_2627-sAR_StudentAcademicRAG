@@ -92,6 +92,9 @@ Các event (`event:` + `data:` JSON): `status` `{phase: retrieving|deciding|gene
 | `PATCH /api/admin/feedback/{id}` `{handled?, in_test_set?}` → `AdminFeedbackItem` | `in_test_set: false→true` ghi thêm một dòng vào `data/eval/feedback_candidates.jsonl` (KHÔNG đụng `questions.jsonl`) |
 | `GET /api/admin/feedback/export.csv` | UTF-8 có BOM; cột `chunk_da_dung` chỉ gồm `tên tài liệu / trang N` (không điểm, không chunk_id) |
 
+## 3b. Tính năng v2 (cờ trong `configs/v2.yaml`, mặc định tắt)
+Không đổi hợp đồng. Khi bật: `POST /api/chat` gửi tối đa 3 câu hỏi trước của hội thoại (bản đã che, bỏ câu `personal_info`) cho bước viết lại câu; câu viết lại / câu chuẩn được ghi (đã che) vào `retrieval_meta`; cache câu trả lời (TTL 7 ngày, không dùng khi tạo lại, không cache câu cá nhân hay câu có mã sinh viên / số điện thoại). `/api/ask` không có history và không dùng cache.
+
 ## 4. Mã lỗi
 Mọi lỗi của các endpoint trên là JSON `{code, message}` (tiếng Việt, không lộ stack trace/khóa). `/api/ask` giữ định dạng cũ `{detail}`. Lỗi không lường trước ở bất kỳ endpoint nào khác cũng trả `500 internal_error` dạng JSON (có header CORS).
 

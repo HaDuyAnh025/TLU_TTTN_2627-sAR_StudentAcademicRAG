@@ -8,6 +8,7 @@ from __future__ import annotations
 import time
 from dataclasses import asdict, dataclass, field
 
+from rag.embedding.bm25 import query_to_sparse
 from rag.embedding.qdrant_store import connect
 from rag.embedding.settings import embedding_config
 from rag.retrieval import context as ctxmod
@@ -40,6 +41,7 @@ class RetrievalResult:
     max_bm25: float | None = None                                     # điểm BM25 cao nhất trong truy vấn BM25 (None nếu mode không có BM25)
     bac_source: str = "default"                                       # nguồn của bộ lọc bậc: query | user_ctx | default
     n_docs_top5: int | None = None                                    # số doc_id khác nhau trong top-5 (chỉ số đa dạng)
+    n_query_terms: int | None = None                                  # số term BM25 khác nhau của truy vấn chính (cổng g2)
     params: dict = field(default_factory=dict)                        # tham số ablation đã dùng (alpha, mmr_lambda, reranker, ...)
     duplicates: list[dict] = field(default_factory=list)
     timings: dict[str, float] = field(default_factory=dict)           # giây
@@ -121,6 +123,21 @@ class Retriever:
             res.max_bm25 = max((h["score"] for h in hits), default=None)
             by_id.update({h["point_id"]: h for h in hits})
             res.candidates["bm25"] = [_row(i, h) for i, h in enumerate(hits, 1)]
+            res.n_query_terms = len(query_to_sparse(pq.text).indices)
+        if mode in ("hybrid", *RERANK_MODES):
+            # multi-query (v2 b2): truy hồi thêm bằng câu khác với CÙNG bộ lọc (từ truy vấn chính), gộp chung vào RRF.
+            # max_dense_cosine / max_bm25 (cổng từ chối) vẫn chỉ tính trên truy vấn chính.
+            for i, extra in enumerate(params.get("extra_queries") or [], 2):
+                t = time.perf_counter()
+                for branch, found in (("dense", search_dense(self.client, name, self.embedder.embed(extra), flt, k)),
+                                      ("bm25", search_sparse(self.client, name, extra, flt, k))):
+                    hits = [_cand(p) for p in found]
+                    lists[f"{branch}_{i}"] = [h["point_id"] for h in hits]
+                    for h in hits:
+                        by_id.setdefault(h["point_id"], h)
+                    res.candidates[f"{branch}_{i}"] = [_row(n, h) for n, h in enumerate(hits, 1)]
+                res.params["n_queries"] = i
+                tm[f"query_{i}"] = time.perf_counter() - t
         t = time.perf_counter()
         if mode == "hybrid_linear":
             alpha = float(params.get("alpha", (r.get("linear") or {}).get("alpha", 0.5)))

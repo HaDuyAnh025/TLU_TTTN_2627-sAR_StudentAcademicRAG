@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 
+from rag.app_store import privacy as PV
 from rag.app_store import refusals as RF
 from rag.generation import guardrails as G
 
@@ -110,8 +111,14 @@ def retrieval_meta(res: dict, citations: list[dict], catalog) -> dict:
             ch = catalog.chunk_by_id.get(t["chunk_id"]) if catalog is not None else None
             chunks.append({"chunk_id": t["chunk_id"], "doc_id": t["doc_id"], "page": ch["page"] if ch else None, "score": t.get("score")})
     gate = (res.get("checks") or {}).get("relevance_gate") or {}
-    return {"chunks": chunks, "top": top, "gate": {k: gate.get(k) for k in ("max_dense_cosine", "max_bm25", "min_dense_cosine", "min_bm25")},
-            "bac_source": rt.get("bac_source"), "behavior": res.get("behavior")}
+    out = {"chunks": chunks, "top": top, "gate": {k: gate.get(k) for k in ("max_dense_cosine", "max_bm25", "min_dense_cosine", "min_bm25")},
+           "bac_source": rt.get("bac_source"), "behavior": res.get("behavior")}
+    for key in ("rewrite", "rewrite_note", "normalize", "normalize_note"):   # v2: câu viết lại / câu chuẩn, che trước khi lưu
+        if rt.get(key):
+            out[key] = PV.mask(rt[key])
+    if (res.get("checks") or {}).get("cache_hit"):
+        out["cache_hit"] = True
+    return out
 
 
 def top_doc_type(res: dict, catalog) -> str | None:
@@ -135,7 +142,8 @@ def message_fields(res: dict, catalog, groups: dict, refusals: dict | None = Non
     if status == "no_source":   # lời từ chối cố định theo loại: bỏ câu chữ của mô hình và không kèm trích dẫn
         rcfg = refusals if refusals is not None else RF.load()
         cosine = ((res.get("checks") or {}).get("relevance_gate") or {}).get("max_dense_cosine")
-        kind = RF.classify(reason, res.get("question") or "", cosine, rcfg)
+        rt = res.get("retrieval") or {}   # v2: câu chuẩn / câu viết lại (có dấu, đủ ý) nếu có
+        kind = RF.classify(reason, rt.get("normalize") or rt.get("rewrite") or res.get("question") or "", cosine, rcfg)
         answer, cits = RF.message_for(kind, top_doc_type(res, catalog), rcfg), []
     usage = dict(res.get("usage") or {})
     usage["timings"] = res.get("timings")

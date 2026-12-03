@@ -1,0 +1,25 @@
+# Từ điển viết tắt cho B1/B2 (configs/v2.yaml: normalize). Khớp theo TOKEN trọn vẹn, không phân biệt hoa thường.
+# Chỉ gồm các mục nêu trong đặc tả Phần C (docs/eval_plan_v2.md mục 1): không bổ sung theo câu của dev2/test2.
+
+# áp dụng trước, cho dạng dính số (regex, \1 là số)
+patterns:
+  - ['(?<!\w)k\s?(\d{2})(?!\w)', 'khóa \1']      # k38, K 38
+  - ['(?<!\w)hk\s?(\d)(?!\w)', 'học kỳ \1']      # hk1
+
+tokens:
+  hp: học phí
+  hk: học kỳ
+  đkhp: đăng ký học phần
+  tc: tín chỉ
+  ctđt: chương trình đào tạo
+  tn: tốt nghiệp
+  kltn: khóa luận tốt nghiệp
+  sv: sinh viên
+  gv: giảng viên
+  bn: bao nhiêu
+  ko: không
+  k: không
+  đc: được
+  hv: học vụ
+  tb: trung bình
+  kq: kết quả

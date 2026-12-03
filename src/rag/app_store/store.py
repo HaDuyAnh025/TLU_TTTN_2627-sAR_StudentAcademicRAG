@@ -172,6 +172,15 @@ class Store:
         sql = "SELECT * FROM messages WHERE conversation_id=?" + ("" if include_replaced else " AND replaced_by IS NULL") + " ORDER BY created_at, rowid"
         return [self._msg(r) for r in self._q(sql, (cid,))]
 
+    def recent_questions(self, cid: str, limit: int = 3, before_message_id: str | None = None) -> list[str]:
+        """Tối đa `limit` câu hỏi gần nhất của hội thoại (cũ -> mới), bản đã che. Bỏ câu thông tin cá nhân (tên người không bị che)
+        và tin nhắn đã bị thay thế. before_message_id: chỉ lấy các câu trước tin nhắn đó (khi tạo lại)."""
+        sql, args = "SELECT question FROM messages WHERE conversation_id=? AND replaced_by IS NULL AND personal_info=0", [cid]
+        if before_message_id:
+            sql += " AND rowid < (SELECT rowid FROM messages WHERE id=?)"
+            args.append(before_message_id)
+        return [r["question"] for r in self._q(sql + " ORDER BY rowid DESC LIMIT ?", (*args, limit))][::-1]
+
     def get_message(self, mid: str, session_id: str | None = None) -> dict | None:
         """session_id: chỉ trả khi hội thoại thuộc session đó (None = không kiểm, dùng cho quản trị)."""
         rows = self._q("SELECT m.*, c.session_id AS sid, c.deleted_at AS cdel FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE m.id=?", (mid,))

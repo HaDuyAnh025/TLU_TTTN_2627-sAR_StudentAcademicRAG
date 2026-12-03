@@ -8,13 +8,15 @@
 | Tập | Số câu | Vai trò | Khóa |
 |---|---|---|---|
 | dev | 48 | chọn | `data/eval/DEV_FROZEN.md` (đã có) |
-| dev2 | 15 | chọn | sha256 phải ghi vào file FROZEN **trước** khi chạy chọn (lúc viết kế hoạch chưa có trong repo) |
-| test2 | theo `TEST2_FROZEN.md` | báo cáo cuối, chạy **một lần** | `data/eval/TEST2_FROZEN.md`; khóa riêng `data/eval/runs/TEST2_RUN_LOCK.json` |
+| dev2 | 15 | chọn | `data/eval/TEST2_FROZEN.md`, sha256 `d11e58e97075531bf745d9bbf3669ca5662745d466b5e9cc7c9b5e12f266a464` |
+| test2 | 25 (sha256 `db97d00073cff54bbaba4b8968c795b54d39f5d463d854ed8848d3ba3a5eb971`) | báo cáo cuối, chạy **một lần** | `data/eval/TEST2_FROZEN.md`; khóa riêng `data/eval/runs/TEST2_RUN_LOCK.json` |
 | test (cũ) | 120 | chỉ kiểm không thoái lui, **post-hoc** | không dùng để chọn |
 
 Không có `TEST2_FROZEN.md` thì chưa chạy chọn.
 
-**Khai báo rò rỉ:** trước khi viết kế hoạch và mã, khi xem định dạng file `data/eval/test2.jsonl`, người cài đặt đã nhìn thấy **một câu** của test2 (id `t2_027`, nhóm `tiep_noi`) cùng số câu theo `nhom`. Câu này không được dùng làm ví dụ trong prompt, từ điển viết tắt hay test. Từ điển viết tắt chỉ gồm đúng các mục được nêu trong đặc tả. Khi báo cáo test2, ghi kèm ghi chú này.
+(Bổ sung sau commit đầu, trước mọi lần chạy đánh giá: `TEST2_FROZEN.md` được ghi 2026-12-03 17:08, cùng lúc kế hoạch được commit; bản lưu `docs/frozen/TEST2_FROZEN_2026-12-03.md`.)
+
+**Khai báo rò rỉ:** trước khi viết kế hoạch và mã, khi xem định dạng file `data/eval/test2.jsonl`, người cài đặt đã nhìn thấy **một câu** của test2 (id `t2_027`, nhóm `tiep_noi`) cùng số câu theo `nhom`. Theo `TEST2_FROZEN.md`, câu này thuộc **dev2** (tập chọn), không thuộc test2. Câu này không được dùng làm ví dụ trong prompt, từ điển viết tắt hay test. Từ điển viết tắt chỉ gồm đúng các mục được nêu trong đặc tả. Khi báo cáo test2, ghi kèm ghi chú này.
 
 ## 2. Hệ thống và ứng viên
 

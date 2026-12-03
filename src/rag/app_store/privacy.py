@@ -18,7 +18,7 @@ def mask(text: str | None) -> str | None:
     return PHONE.sub(MASK, STUDENT_ID.sub(MASK, text))
 
 
-def info(retention_days: int) -> dict:
+def info(retention_days: int, cache_days: int | None = None) -> dict:
     """Dạng frontend đọc: {title, sections: [{heading, paragraphs}]} (+ retention_days). Nội dung phải khớp hành vi thật của backend."""
     keep = (f"Hội thoại không hoạt động quá {retention_days} ngày được tự động xóa hẳn (kiểm tra khi máy chủ khởi động và mỗi 24 giờ)."
             if retention_days > 0 else "Hội thoại được giữ cho tới khi bạn xóa.")
@@ -38,4 +38,6 @@ def info(retention_days: int) -> dict:
         ]),
         ("Lưu ý", ["Không nhập thông tin cá nhân (họ tên, mã sinh viên, điểm, số điện thoại…) vào câu hỏi hay ghi chú."]),
     ]
+    if cache_days:   # chỉ khi cache câu trả lời đang bật
+        sections[4][1].append(f"Câu trả lời (không kèm câu hỏi) có thể được giữ trong bộ nhớ đệm tối đa {cache_days} ngày để trả lời nhanh câu hỏi trùng.")
     return {"title": "Chính sách dữ liệu", "retention_days": retention_days, "sections": [{"heading": h, "paragraphs": ps} for h, ps in sections]}

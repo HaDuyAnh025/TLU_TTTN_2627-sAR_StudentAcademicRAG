@@ -276,9 +276,23 @@ def register(app: FastAPI, deps: AppDeps, get_pipeline) -> None:
         ctx = {**((conv or {}).get("user_ctx") or {}), **new}
         return {"conv": conv, "ctx": ctx, "ctx_changed": bool(new) and ctx != ((conv or {}).get("user_ctx") or {}), "question": question.strip(), "session_id": session_id}
 
+    def v2_args(pl, prep: dict, replace_message_id: str | None) -> dict:
+        """Tham số chỉ có khi cờ v2 bật: history cho viết lại câu (A), dùng cache (D, không dùng khi tạo lại)."""
+        v2 = (getattr(pl, "cfg", None) or {}).get("v2") or {}
+        out: dict = {}
+        rw = v2.get("rewrite") or {}
+        if rw.get("enabled") and prep["conv"]:
+            history = deps.store.recent_questions(prep["conv"]["conversation_id"], int(rw.get("max_history", 3)), replace_message_id)
+            if history:
+                out["history"] = history
+        if (v2.get("answer_cache") or {}).get("enabled") and not replace_message_id:
+            out["use_cache"] = True
+        return out
+
     def run_chat(prep: dict, on_phase=None, replace_message_id: str | None = None) -> dict:
         try:
-            res = get_pipeline().answer(prep["question"], prep["ctx"] or None, on_phase=on_phase).to_dict()
+            pl = get_pipeline()
+            res = pl.answer(prep["question"], prep["ctx"] or None, on_phase=on_phase, **v2_args(pl, prep, replace_message_id)).to_dict()
         except AppError:
             raise
         except Exception as e:  # noqa: BLE001  (không lộ chi tiết nội bộ hay khóa API)
@@ -330,7 +344,9 @@ def register(app: FastAPI, deps: AppDeps, get_pipeline) -> None:
 
     @app.get("/api/privacy-info")
     def privacy_info():
-        return PV.info(deps.retention_days)
+        from rag.config import load_config
+        cache = load_config("v2").get("answer_cache") or {}
+        return PV.info(deps.retention_days, int(cache.get("ttl_days", 7)) if cache.get("enabled") else None)
 
     @app.get("/api/conversations")
     def list_conversations(session_id: str):

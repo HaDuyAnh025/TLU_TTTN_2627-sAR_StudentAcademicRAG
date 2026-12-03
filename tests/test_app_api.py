@@ -893,3 +893,48 @@ def test_old_personal_info_rows_get_the_flag(tmp_path):
     db.close()
     got = {m["message_id"]: (m["personal_info"], m["refusal_kind"]) for m in Store(p).list_messages("c")}
     assert got == {"msg_p": (True, "personal_info"), "msg_n": (False, None)}
+
+
+# ------------------------------------------------------------------------------------------------ v2 qua API: history, cache, log câu viết lại
+def _v2_pipe(env, v2, retrieval_extra=None):
+    seen = []
+    env.pipe.cfg = {"v2": v2}
+
+    def answer(q, ctx=None, config=None, mode=None, on_phase=None, **kw):
+        seen.append(kw)
+        return SimpleNamespace(to_dict=lambda: ar(question=q, answer=CITED, citations=cites(), retrieval={"top": [], "bac_source": "default", **(retrieval_extra or {})}))
+
+    env.pipe.answer = answer
+    return seen
+
+
+def test_chat_passes_history_cache_flag_and_logs_rewrite_masked(env):
+    env.deps.limiter.per_minute = 50
+    seen = _v2_pipe(env, {"rewrite": {"enabled": True, "max_history": 3}, "answer_cache": {"enabled": True}}, {"rewrite": "Em A47752 hỏi học phí?", "normalize": "học phí?"})
+    first = chat(env, "Câu 1, mã A47752?").json()
+    cid = first["conversation_id"]
+    assert seen[0] == {"use_cache": True}                                   # hội thoại mới: không có history
+    _refusal_row = env.deps.store.add_message(cid, "Điểm của Trần Thị Bình?", "x", [], "no_source", "personal_info", None, None, None)
+    ids = [chat(env, f"Câu {i}", conversation_id=cid).json()["message_id"] for i in (2, 3, 4)]
+    assert seen[-1]["history"] == ["Câu 1, mã ***?", "Câu 2", "Câu 3"]      # 3 câu gần nhất, bản đã che, bỏ câu cá nhân
+    env.c.post(f"/api/messages/{ids[1]}/regenerate", json={"session_id": SID})
+    assert seen[-1] == {"history": ["Câu 1, mã ***?", "Câu 2"]}             # tạo lại: không dùng cache, chỉ các câu trước nó
+    meta = env.deps.store.get_message(first["message_id"])["retrieval_meta"]
+    assert meta["rewrite"] == "Em *** hỏi học phí?" and meta["normalize"] == "học phí?"
+
+
+def test_chat_sends_no_v2_arguments_when_flags_off(env):
+    seen = _v2_pipe(env, {"rewrite": {"enabled": False}, "answer_cache": {"enabled": False}})
+    cid = chat(env).json()["conversation_id"]
+    chat(env, "tiếp", conversation_id=cid)
+    assert seen == [{}, {}]
+
+
+def test_privacy_info_mentions_cache_only_when_enabled():
+    assert "bộ nhớ đệm" not in json.dumps(PV.info(30), ensure_ascii=False) and "tối đa 7 ngày" in json.dumps(PV.info(30, 7), ensure_ascii=False)
+
+
+def test_refusal_kind_uses_canonical_question_when_v2_normalizes(env):
+    env.pipe.answer = lambda q, ctx=None, config=None, mode=None, on_phase=None: SimpleNamespace(to_dict=lambda: ar(
+        question=q, answer="x", behavior="refuse", reason="low_score", retrieval={"top": [], "normalize": "Học phí Đại học Ngoại thương?"}))
+    assert chat(env, "hp dh ngoai thuong?").json()["refusal_kind"] == "out_of_scope"

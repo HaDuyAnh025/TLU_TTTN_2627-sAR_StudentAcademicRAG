@@ -25,6 +25,7 @@ class LLMResult:
 
 def llm_config() -> dict:
     cfg = load_config("llm")
+    cfg["v2"] = load_config("v2")   # cờ cải tiến v2, mặc định tắt hết (= v1)
     cfg["usage_log"] = ROOT / cfg["usage_log"]
     if cfg.get("metrics_log"):
         cfg["metrics_log"] = ROOT / cfg["metrics_log"]

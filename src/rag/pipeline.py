@@ -15,8 +15,12 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from rag.generation import guardrails as G
+from rag.app_store import privacy as PV
+from rag.config import ROOT, load_config
 from rag.generation import prompts as P
+from rag.generation import query_rewrite as QR
 from rag.generation import versions as V
+from rag.generation.answer_cache import make_key
 from rag.generation.llm import OpenAILLM, cost_usd, llm_config
 
 BEHAVIORS = ("answer", "refuse", "ask_clarify", "multi_version")
@@ -77,10 +81,59 @@ def summarize_retrieval(res) -> dict:
             "n_context": len(res.context.get("items", [])), "context_tokens": res.context.get("tokens"), "timings": res.timings}
 
 
+NORMALIZE_MODES = ("b0", "b1", "b2")
+GATE_MODES = ("g0", "g1", "g2")
+
+
 class Pipeline:
-    def __init__(self, cfg: dict | None = None, retriever=None, llm=None, groups: dict | None = None) -> None:
+    def __init__(self, cfg: dict | None = None, retriever=None, llm=None, groups: dict | None = None, abbrev: dict | None = None, cache=None) -> None:
         self.cfg = cfg or llm_config()
         self._retriever, self._llm, self._groups = retriever, llm, groups
+        self._abbrev, self._cache, self._config_sha = abbrev, cache, None
+        self._check_v2()
+
+    # ---------------------------------------------------------------- cờ v2 (configs/v2.yaml; thiếu = tắt = v1)
+    def v2(self, key: str) -> dict:
+        return (self.cfg.get("v2") or {}).get(key) or {}
+
+    def _check_v2(self) -> None:
+        norm, gate = self.v2("normalize").get("mode", "b0"), self.v2("gate").get("mode", "g0")
+        if norm not in NORMALIZE_MODES or gate not in GATE_MODES:
+            raise ValueError(f"v2: normalize.mode phải thuộc {NORMALIZE_MODES}, gate.mode phải thuộc {GATE_MODES}")
+        need = {"g1": ("min_dense_cosine",), "g2": ("min_dense_cosine", "min_bm25_per_term")}.get(gate, ())
+        if any((self.v2("gate").get(gate) or {}).get(k) is None for k in need):
+            raise ValueError(f"v2: cổng {gate} chưa có ngưỡng ({', '.join(need)}); chọn trên dev ∪ dev2 rồi mới bật")
+
+    @property
+    def abbrev(self) -> dict:
+        if self._abbrev is None:
+            self._abbrev = load_config("abbrev")
+        return self._abbrev
+
+    @property
+    def cache(self):
+        """None khi answer_cache tắt."""
+        c = self.v2("answer_cache")
+        if not c.get("enabled"):
+            return None
+        if self._cache is None:
+            from rag.generation.answer_cache import AnswerCache
+            self._cache = AnswerCache(ROOT / c.get("path", "data/cache/answers.sqlite"), c.get("ttl_days", 7))
+        return self._cache
+
+    def config_sha(self) -> str:
+        """sha của mọi thứ quyết định câu trả lời: cấu hình llm + retrieval, prompt, viết tắt, nhóm phiên bản."""
+        if self._config_sha is None:
+            from rag.generation.answer_cache import sha_of
+            from rag.retrieval.settings import retrieval_config
+            llm_part = {k: v for k, v in self.cfg.items() if k not in ("usage_log", "metrics_log")}
+            ret = {k: v for k, v in retrieval_config().items() if k != "hf_cache_dir"}
+            self._config_sha = sha_of([llm_part, ret, P.prompt_sha256(self.cfg["prompt_version"]), P.decision_v5_sha256(), QR.prompts_sha256(), self.abbrev, self.groups])
+        return self._config_sha
+
+    def frozen_sha(self) -> str:
+        p = ROOT / "data" / "processed" / "chunks" / "FROZEN.md"
+        return hashlib.sha256(p.read_bytes()).hexdigest() if p.exists() else "none"
 
     @property
     def groups(self) -> dict:
@@ -187,26 +240,48 @@ class Pipeline:
                         "full_text": it["text"]}
         return items, cites
 
+    def gate_thresholds(self) -> dict:
+        """Ngưỡng đang dùng theo cổng: g0 = llm.yaml (v1); g1 = chỉ dense; g2 = dense + bm25 / số term."""
+        gate, rf = self.v2("gate"), self.cfg.get("refusal") or {}
+        mode = gate.get("mode", "g0")
+        if mode == "g0":
+            return {"mode": mode, "min_dense_cosine": rf.get("min_dense_cosine"), "min_bm25": rf.get("min_bm25"), "min_bm25_per_term": None}
+        g = gate.get(mode) or {}
+        return {"mode": mode, "min_dense_cosine": g.get("min_dense_cosine"), "min_bm25": None, "min_bm25_per_term": g.get("min_bm25_per_term")}
+
+    @staticmethod
+    def bm25_per_term(res) -> float | None:
+        n = getattr(res, "n_query_terms", None)
+        return res.max_bm25 / n if res.max_bm25 is not None and n else None
+
     def gate_reason(self, res) -> str | None:
         """(b) Cổng độ liên quan: dưới ngưỡng thì từ chối. Ngưỡng null hoặc chỉ số không có (mode không có dense/rerank) = bỏ qua."""
         rf = self.cfg.get("refusal") or {}
-        if rf.get("min_dense_cosine") is not None and res.max_dense_cosine is not None and res.max_dense_cosine < rf["min_dense_cosine"]:
+        th = self.gate_thresholds()
+        if th["min_dense_cosine"] is not None and res.max_dense_cosine is not None and res.max_dense_cosine < th["min_dense_cosine"]:
             return "low_score"
-        if rf.get("min_bm25") is not None and res.max_bm25 is not None and res.max_bm25 < rf["min_bm25"]:
+        if th["min_bm25"] is not None and res.max_bm25 is not None and res.max_bm25 < th["min_bm25"]:
+            return "low_score"
+        per_term = self.bm25_per_term(res)
+        if th["min_bm25_per_term"] is not None and per_term is not None and per_term < th["min_bm25_per_term"]:
             return "low_score"
         if rf.get("min_rerank_logit") is not None and res.max_rerank_logit is not None and res.max_rerank_logit < rf["min_rerank_logit"]:
             return "low_score"
         return None
 
-    def plan(self, query: str, user_ctx: dict | None = None, config: str | None = None, mode: str | None = None) -> Plan:
+    def plan(self, query: str, user_ctx: dict | None = None, config: str | None = None, mode: str | None = None, extra_queries: list[str] | None = None) -> Plan:
         """Các bước retrieval -> (b) cổng độ liên quan -> (c) đa phiên bản. Không gọi LLM."""
         rcfg = self.cfg.get("retrieval") or {}
-        res = self.retriever.retrieve(query, config or rcfg.get("config", "c2"), mode or rcfg.get("mode", "hybrid"), user_ctx)
+        extra = {"params": {"extra_queries": extra_queries}} if extra_queries else {}
+        res = self.retriever.retrieve(query, config or rcfg.get("config", "c2"), mode or rcfg.get("mode", "hybrid"), user_ctx, **extra)
         summary = summarize_retrieval(res)
         items, cites = self._items(res)
         rf = self.cfg.get("refusal") or {}
         checks = {"relevance_gate": {"max_dense_cosine": res.max_dense_cosine, "max_bm25": res.max_bm25, "max_rerank_logit": res.max_rerank_logit,
                                      "min_dense_cosine": rf.get("min_dense_cosine"), "min_bm25": rf.get("min_bm25"), "min_rerank_logit": rf.get("min_rerank_logit")}}
+        th = self.gate_thresholds()
+        if th["mode"] != "g0":
+            checks["relevance_gate"].update({**th, "n_query_terms": getattr(res, "n_query_terms", None), "bm25_per_term": self.bm25_per_term(res)})
         if not items:
             return Plan(res, summary, items, cites, "refuse_no_results", checks=checks)
         if self.gate_reason(res):
@@ -240,9 +315,12 @@ class Pipeline:
         return Plan(res, summary, items, cites, "generate", multi=multi, top_doc=top_doc, versions=versions, checks=checks)
 
     # ---------------------------------------------------------------- luồng chính
-    def answer(self, query: str, user_ctx: dict | None = None, config: str | None = None, mode: str | None = None, on_phase=None) -> AnswerResult:
-        """on_phase(tên): gọi khi chuyển giai đoạn (retrieving | deciding | generating | checking); chỉ để báo tiến trình (SSE), không đổi hành vi."""
-        res = self._answer(query, user_ctx, config, mode, on_phase)
+    def answer(self, query: str, user_ctx: dict | None = None, config: str | None = None, mode: str | None = None, on_phase=None,
+               history: list[str] | None = None, use_cache: bool = False) -> AnswerResult:
+        """on_phase(tên): gọi khi chuyển giai đoạn (retrieving | deciding | generating | checking); chỉ để báo tiến trình (SSE), không đổi hành vi.
+        history: các câu hỏi trước trong hội thoại (cũ -> mới; chuỗi hoặc {role, content}), chỉ dùng khi v2.rewrite bật.
+        use_cache: chỉ API chat đặt True (đánh giá, /api/ask, tạo lại không dùng cache)."""
+        res = self._answer(query, user_ctx, config, mode, on_phase, history, use_cache)
         self._log_metrics(query, res)
         return res
 
@@ -262,7 +340,8 @@ class Pipeline:
         with p.open("a", encoding="utf-8") as f:
             f.write(json.dumps(rec, ensure_ascii=False) + chr(10))
 
-    def _answer(self, query: str, user_ctx: dict | None = None, config: str | None = None, mode: str | None = None, on_phase=None) -> AnswerResult:
+    def _answer(self, query: str, user_ctx: dict | None = None, config: str | None = None, mode: str | None = None, on_phase=None,
+                history: list[str] | None = None, use_cache: bool = False) -> AnswerResult:
         t_all = time.perf_counter()
 
         def phase(name: str) -> None:
@@ -277,24 +356,71 @@ class Pipeline:
         calls: list = []
 
         # (a) Chặn câu hỏi thông tin cá nhân của một người cụ thể: không retrieval, không LLM
-        if (cfg.get("personal_info") or {}).get("enabled", True):
-            personal, why = G.is_personal_query(query)
-            if personal:
-                timings["total"] = round(time.perf_counter() - t_all, 4)
-                return AnswerResult(answer=cfg["personal_info"]["message"], behavior="refuse", reason="personal_info",
-                                    checks={"personal_info": why}, usage=self._usage([]), timings=timings, **base)
+        def personal_refusal(text: str) -> AnswerResult | None:
+            if not (cfg.get("personal_info") or {}).get("enabled", True):
+                return None
+            personal, why = G.is_personal_query(text)
+            if not personal:
+                return None
+            timings["total"] = round(time.perf_counter() - t_all, 4)
+            return AnswerResult(answer=cfg["personal_info"]["message"], behavior="refuse", reason="personal_info",
+                                checks={"personal_info": why}, usage=self._usage(calls), timings=timings, **base)
+
+        if blocked := personal_refusal(query):
+            return blocked
+
+        phase("retrieving")
+        pre: dict = {}   # câu viết lại / câu chuẩn (v2), để ghi log
+        original = query
+        rw = self.v2("rewrite")
+        # lượt trước là câu thông tin cá nhân (có tên người) thì không gửi cho LLM
+        turns = [h for h in QR.user_turns(history) if not G.is_personal_query(h)[0]] if rw.get("enabled") else []
+        if turns:   # A: viết lại thành câu độc lập
+            t = time.perf_counter()
+            query, r, note = QR.rewrite(self.llm, query, turns[-int(rw.get("max_history", 3)):], user_ctx, int(rw.get("max_tokens", 120)))
+            calls.append(r)
+            timings["rewrite"] = round(time.perf_counter() - t, 4)
+            pre.update({"rewrite": query, "rewrite_note": note})
+        norm = self.v2("normalize")
+        before_norm = query
+        if norm.get("mode", "b0") != "b0":   # B: từ đây truy hồi, cổng, sinh đều dùng câu chuẩn
+            t = time.perf_counter()
+            query, r, note = QR.normalize(self.llm, query, self.abbrev, int(norm.get("max_tokens", 120)))
+            calls.append(r)
+            timings["normalize"] = round(time.perf_counter() - t, 4)
+            pre.update({"normalize": query, "normalize_note": note})
+        if query != original and (blocked := personal_refusal(query)):   # câu viết lại / khôi phục dấu mới lộ ra là câu cá nhân
+            return blocked
+        n_pre = len(calls)
+
+        key = None
+        if use_cache and self.cache is not None and PV.mask(original) == original:   # không cache câu có mã sinh viên / số điện thoại
+            key = make_key(query, user_ctx, self.config_sha() + f"|{config}|{mode}", self.frozen_sha())
+            if hit := self.cache.get(key):
+                return self._from_cache(hit, base, pre, calls, timings, t_all)
 
         # retrieval + (b) cổng độ liên quan + (c) đa phiên bản
-        phase("retrieving")
         t = time.perf_counter()
-        pl = self.plan(query, user_ctx, config, mode)
+        extra = [before_norm] if norm.get("mode") == "b2" and before_norm != query else None
+        pl = self.plan(query, user_ctx, config, mode, extra)
         timings["retrieve"] = round(time.perf_counter() - t, 4)
         res, summary, items, cites, checks = pl.res, pl.summary, pl.items, pl.cites, pl.checks
+        if pre:
+            summary = {**summary, **pre}
+
+        def done(result: AnswerResult) -> AnswerResult:
+            # chỉ cache câu trả lời và câu từ chối (status ok / no_source), không cache câu hỏi lại khóa
+            if key and result.behavior in ("answer", "multi_version", "refuse"):
+                stored = result.to_dict()
+                stored.pop("question")
+                stored["retrieval"] = {k: v for k, v in stored["retrieval"].items() if k not in pre}
+                self.cache.put(key, stored)
+            return result
 
         def refuse(msg: str, reason: str, followup=None, behavior="refuse") -> AnswerResult:
             timings["total"] = round(time.perf_counter() - t_all, 4)
-            return AnswerResult(answer=msg, behavior=behavior, reason=reason, citations=cites if reason == "citation_failed" else {},
-                                checks=checks, retrieval=summary, usage=self._usage(calls), timings=timings, followup=followup, **base)
+            return done(AnswerResult(answer=msg, behavior=behavior, reason=reason, citations=cites if reason == "citation_failed" else {},
+                                     checks=checks, retrieval=summary, usage=self._usage(calls), timings=timings, followup=followup, **base))
 
         if pl.decision == "refuse_no_results":
             return refuse(P.MSG_NO_RESULTS.format(contact=self.contact_for(query)), "no_results")
@@ -410,7 +536,7 @@ class Pipeline:
                     return refuse(msg, "need_khoa", followup=fu, behavior="ask_clarify")
                 if lbl in ("same", "answer"):
                     text = rest
-        timings["generate"] = round(sum(c.seconds for c in calls), 4)
+        timings["generate"] = round(sum(c.seconds for c in calls[n_pre:]), 4)   # không tính viết lại / chuẩn hóa
         checks["regenerations"] = regens
         checks["citations"] = cit
         checks["citation_coverage"] = G.citation_coverage(text)  # tỉ lệ ý có [k]: chỉ ghi log/metric, KHÔNG sinh lại
@@ -432,8 +558,17 @@ class Pipeline:
             text = text + "\n\n" + P.NOTE_DROPPED
 
         timings["total"] = round(time.perf_counter() - t_all, 4)
-        return AnswerResult(answer=text, behavior="multi_version" if multi else "answer", reason=None, citations=cites, checks=checks,
-                            retrieval=summary, usage=self._usage(calls), timings=timings, **base)
+        return done(AnswerResult(answer=text, behavior="multi_version" if multi else "answer", reason=None, citations=cites, checks=checks,
+                                 retrieval=summary, usage=self._usage(calls), timings=timings, **base))
+
+    def _from_cache(self, hit: dict, base: dict, pre: dict, calls: list, timings: dict, t_all: float) -> AnswerResult:
+        d = {**hit, **base}   # câu hỏi và thông tin prompt của lần này
+        d["citations"] = {int(k): v for k, v in d["citations"].items()}
+        d["checks"] = {**d["checks"], "cache_hit": True}
+        d["retrieval"] = {**d["retrieval"], **pre}
+        d["usage"] = self._usage(calls)   # chỉ chi phí viết lại / chuẩn hóa của lần này
+        d["timings"] = {**timings, "total": round(time.perf_counter() - t_all, 4)}
+        return AnswerResult(**d)
 
     # ---------------------------------------------------------------- dry-run chi phí
     def estimate(self, questions: list[str], user_ctx: dict | None = None, out_tokens: tuple[int, int] = (150, 450)) -> list[dict]:
@@ -463,8 +598,9 @@ class Pipeline:
 _default: Pipeline | None = None
 
 
-def answer(query: str, user_ctx: dict | None = None, config: str | None = None, mode: str | None = None, on_phase=None) -> AnswerResult:
+def answer(query: str, user_ctx: dict | None = None, config: str | None = None, mode: str | None = None, on_phase=None,
+           history: list[str] | None = None) -> AnswerResult:
     global _default
     if _default is None:
         _default = Pipeline()
-    return _default.answer(query, user_ctx, config, mode, on_phase)
+    return _default.answer(query, user_ctx, config, mode, on_phase, history)
