@@ -64,6 +64,7 @@ Muốn đưa về dữ liệu mẫu ban đầu: mở `/dev/components` → nút 
 |---|---|---|
 | `/` | Màn 1 — chào + gợi ý câu hỏi | Gửi câu hỏi → tạo hội thoại → chuyển `/c/[id]` |
 | `/c/[conversationId]` | Màn 2 — chat + panel nguồn | Trả lời hiện dần, đánh giá Đúng/Sai, tạo lại, xem PDF |
+| `/privacy` | Chính sách dữ liệu | Đọc `GET /api/privacy-info` khi backend có; trước đó dùng nội dung tĩnh trong `services/privacy.service.ts` |
 | `/admin/login` | A1 — đăng nhập quản trị | |
 | `/admin` | — | Chuyển sang `/admin/documents` |
 | `/admin/documents` | A2 — kho tài liệu | Thêm / lọc / Re-index / Xóa, tiến trình 4 bước |
@@ -126,6 +127,18 @@ frontend/
   lấy từ `user_ctx` của API, `sar_khoa_<conversation_id>` trong `localStorage` chỉ là dự phòng).
 - **Kho tài liệu đóng băng:** re-index/xóa nhận `409 frozen_index` (hiện như thông báo); tải lên chỉ vào hàng chờ.
 - **Không hiển thị điểm:** `rerank_score` là điểm RRF, chỉ dùng thứ hạng.
+
+## Dữ liệu người dùng
+
+Sinh viên không đăng nhập. Ở chế độ thật, câu hỏi, câu trả lời và đánh giá được **lưu ẩn danh trên máy chủ**; trình duyệt chỉ giữ
+`session_id`. (Ở chế độ mock, mọi thứ nằm trong `localStorage`.)
+
+Chữ trên giao diện (sidebar, hộp thoại xóa, `/privacy`) cam kết **lưu tối đa 30 ngày** và **xóa vĩnh viễn**. Chỉ dùng thật khi
+backend đã có đủ:
+
+- tự xóa dữ liệu quá hạn 30 ngày;
+- xóa hội thoại là xóa hẳn (tin nhắn, đánh giá); bản sao đã đưa vào bộ kiểm thử được giữ và trang `/privacy` nói rõ điều đó;
+- `GET /api/privacy-info` trả `{title, updated_at?, sections: [{heading, paragraphs: string[]}]}` (dạng frontend đang đọc).
 
 ## Giới hạn đã biết
 

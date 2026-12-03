@@ -86,7 +86,7 @@ export function SidebarStudent() {
     try {
       await deleteAllConversations(getOrCreateSessionId());
       setConfirmOpen(false);
-      toast.success("Đã xóa toàn bộ lịch sử", "Các cuộc trò chuyện trên trình duyệt này đã được xóa.");
+      toast.success("Đã xóa toàn bộ lịch sử", "Lịch sử của trình duyệt này đã được xóa.");
       if (pathname !== "/") router.push("/");
     } catch {
       toast.error("Không xóa được lịch sử", "Vui lòng thử lại sau.");
@@ -183,7 +183,13 @@ export function SidebarStudent() {
       <div className="flex flex-col gap-3 border-t border-border-divider p-4">
         <p className="flex items-start gap-2 text-caption-sm text-text-muted">
           <Info size={14} aria-hidden="true" className="mt-0.5 shrink-0" />
-          Không cần đăng nhập. Lịch sử hội thoại chỉ được lưu trên trình duyệt này.
+          <span>
+            Không cần đăng nhập. Câu hỏi được lưu ẩn danh tối đa 30 ngày để hiển thị lịch sử và cải
+            thiện hệ thống; không nhập thông tin cá nhân.{" "}
+            <Link href="/privacy" className="font-medium text-brand-navy underline">
+              Chính sách dữ liệu
+            </Link>
+          </span>
         </p>
         <Button
           variant="secondary"
@@ -200,7 +206,7 @@ export function SidebarStudent() {
         open={confirmOpen}
         onOpenChange={setConfirmOpen}
         title="Xóa toàn bộ lịch sử?"
-        description={`${conversations.length} cuộc trò chuyện được lưu trên trình duyệt này sẽ bị xóa. Không thể hoàn tác.`}
+        description={`${conversations.length} cuộc trò chuyện của trình duyệt này sẽ bị xóa. Xóa vĩnh viễn, không khôi phục được.`}
         footer={
           <>
             <Button variant="secondary" onClick={() => setConfirmOpen(false)}>

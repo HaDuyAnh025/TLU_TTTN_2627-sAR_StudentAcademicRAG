@@ -205,7 +205,7 @@ export function DevComponentsView() {
         open={dialogOpen}
         onOpenChange={setDialogOpen}
         title="Xóa cuộc trò chuyện này?"
-        description="“Điều kiện xét tốt nghiệp” sẽ bị xóa khỏi lịch sử. Bạn sẽ được đưa về màn hình bắt đầu."
+        description="“Điều kiện xét tốt nghiệp” sẽ bị xóa. Xóa vĩnh viễn, không khôi phục được. Bạn sẽ được đưa về màn hình bắt đầu."
         footer={
           <>
             <Button variant="secondary" onClick={() => setDialogOpen(false)}>

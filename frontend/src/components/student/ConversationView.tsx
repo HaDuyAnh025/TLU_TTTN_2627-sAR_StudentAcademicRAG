@@ -447,7 +447,7 @@ export function ConversationView({ conversationId }: { conversationId: string })
         open={deleteOpen}
         onOpenChange={setDeleteOpen}
         title="Xóa cuộc trò chuyện này?"
-        description={`“${title}” sẽ bị xóa khỏi lịch sử. Bạn sẽ được đưa về màn hình bắt đầu.`}
+        description={`“${title}” sẽ bị xóa. Xóa vĩnh viễn, không khôi phục được. Bạn sẽ được đưa về màn hình bắt đầu.`}
         footer={
           <>
             <Button variant="secondary" disabled={deleting} onClick={() => setDeleteOpen(false)}>
