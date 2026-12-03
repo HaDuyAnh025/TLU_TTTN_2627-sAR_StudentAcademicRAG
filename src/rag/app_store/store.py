@@ -69,6 +69,9 @@ class Store:
             for col in ("user_ctx_json", "refusal_kind"):   # DB tạo trước khi có cột này
                 if col not in have:
                     self.db.execute(f"ALTER TABLE messages ADD COLUMN {col} TEXT")
+            if "personal_info" not in have:   # cờ câu hỏi thông tin cá nhân: bản lưu đã che nên không thể phát hiện lại từ câu hỏi
+                self.db.execute("ALTER TABLE messages ADD COLUMN personal_info INTEGER NOT NULL DEFAULT 0")
+                self.db.execute("UPDATE messages SET personal_info=1, refusal_kind=COALESCE(refusal_kind, 'personal_info') WHERE reason='personal_info'")
             if new_ledger:   # chuyển chi phí đã có sang sổ riêng, để xóa hội thoại không làm mất hạn mức ngày
                 for r in self.db.execute("SELECT created_at, usage_json FROM messages").fetchall():
                     self._ledger(r["created_at"], _l(r["usage_json"]))
@@ -150,9 +153,10 @@ class Store:
                 self._ledger(t, usage)   # chi phí đã phát sinh: luôn ghi
             if not self._q("SELECT 1 FROM conversations WHERE id=?", (cid,)):
                 return None
-            self._x("INSERT INTO messages(id,conversation_id,question,answer,citations_json,status,reason,clarify_json,retrieval_meta_json,usage_json,created_at,user_ctx_json,refusal_kind)"
-                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", (mid, cid, mask(question), mask(answer), json.dumps(citations, ensure_ascii=False), status, reason, _j(clarify),
-                                                           _j(retrieval_meta), _j(usage), t, _j(user_ctx or {}), refusal_kind))
+            self._x("INSERT INTO messages(id,conversation_id,question,answer,citations_json,status,reason,clarify_json,retrieval_meta_json,usage_json,created_at,user_ctx_json,refusal_kind,personal_info)"
+                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (mid, cid, mask(question), mask(answer), json.dumps(citations, ensure_ascii=False), status, reason, _j(clarify),
+                                                           _j(retrieval_meta), _j(usage), t, _j(user_ctx or {}), refusal_kind,
+                                                           int("personal_info" in (reason, refusal_kind))))
             self.touch_conversation(cid)
             return self._msg(self._q("SELECT * FROM messages WHERE id=?", (mid,))[0])
 
@@ -162,7 +166,7 @@ class Store:
                 "citations": json.loads(r["citations_json"] or "[]"), "status": r["status"], "reason": r["reason"], "clarify": _l(r["clarify_json"]),
                 "retrieval_meta": _l(r["retrieval_meta_json"]), "usage": _l(r["usage_json"]), "created_at": r["created_at"], "replaced_by": r["replaced_by"],
                 "user_ctx": _l(r["user_ctx_json"]) or {},
-                "refusal_kind": r["refusal_kind"]}
+                "refusal_kind": r["refusal_kind"], "personal_info": bool(r["personal_info"])}
 
     def list_messages(self, cid: str, include_replaced: bool = False) -> list[dict]:
         sql = "SELECT * FROM messages WHERE conversation_id=?" + ("" if include_replaced else " AND replaced_by IS NULL") + " ORDER BY created_at, rowid"

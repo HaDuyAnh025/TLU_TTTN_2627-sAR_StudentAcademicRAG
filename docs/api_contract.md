@@ -65,7 +65,7 @@ Khi `status = no_source`, `answer` không dùng câu chữ của mô hình và `
 ### Quyền riêng tư của lịch sử
 - Xóa hội thoại xóa hẳn tin nhắn và phản hồi. Bản ghi đã ghi vào `data/eval/feedback_candidates.jsonl` (`in_test_set`) giữ nguyên.
 - Hội thoại không có tin nhắn mới quá `retention_days` (`configs/app.yaml`, mặc định 30; `<= 0` là tắt) bị xóa hẳn khi backend khởi động và mỗi 24 giờ.
-- Trước khi lưu, mã sinh viên (A + 5 chữ số) và số điện thoại trong tiêu đề, `question`, `answer`, ghi chú phản hồi được thay bằng `***`. Pipeline nhận câu hỏi gốc; phản hồi của `POST /api/chat` trả bản chưa che, còn `GET /api/conversations/{id}` trả bản đã che (số điện thoại phòng ban trong câu trả lời cũ cũng bị che). `regenerate` dùng câu hỏi đã che.
+- Trước khi lưu, mã sinh viên (A + 5 chữ số) và số điện thoại trong tiêu đề, `question`, `answer`, ghi chú phản hồi được thay bằng `***`. Pipeline nhận câu hỏi gốc; phản hồi của `POST /api/chat` trả bản chưa che, còn `GET /api/conversations/{id}` trả bản đã che (số điện thoại phòng ban trong câu trả lời cũ cũng bị che). `regenerate` dùng câu hỏi đã che, **trừ** tin nhắn đã bị từ chối vì `personal_info`: backend lưu cờ này (và `refusal_kind`) trên tin nhắn, khi tạo lại thì trả đúng lời từ chối đó dưới `message_id` mới mà không gọi pipeline (không tốn chi phí, vẫn tính hạn mức số câu/phút).
 - Hội thoại bị xóa trong lúc đang trả lời: không lưu, trả `404 not_found`.
 
 ### SSE của `POST /api/chat`

@@ -367,6 +367,17 @@ def register(app: FastAPI, deps: AppDeps, get_pipeline) -> None:
         fb = deps.store.upsert_feedback(body.message_id, body.session_id, body.vote, body.reason, body.note)
         return {"feedback_id": fb["feedback_id"], "status": "received"}
 
+    def repeat_refusal(old: dict, session_id: str) -> dict:
+        """Tạo lại một câu hỏi thông tin cá nhân: lặp đúng lời từ chối đã lưu. KHÔNG gọi pipeline, vì câu đã che có thể không còn bị chặn."""
+        if not deps.limiter.allow(session_id):
+            raise AppError(429, "rate_limited", "Bạn hỏi quá nhanh, vui lòng thử lại sau ít phút.")
+        msg = deps.store.add_message(old["conversation_id"], old["question"], old["answer"], old["citations"], old["status"], old["reason"], old["clarify"],
+                                     old["retrieval_meta"], None, old["user_ctx"], old["refusal_kind"])
+        if msg is None:
+            raise AppError(404, "not_found", "Hội thoại đã bị xóa.")
+        deps.store.mark_replaced(old["message_id"], msg["message_id"])
+        return MP.to_api(msg)
+
     @app.post("/api/messages/{message_id}/regenerate")
     async def regenerate(message_id: str, body: RegenIn, request: Request):
         old = deps.store.get_message(message_id, body.session_id)
@@ -375,8 +386,15 @@ def register(app: FastAPI, deps: AppDeps, get_pipeline) -> None:
         conv = deps.store.get_conversation(old["conversation_id"], body.session_id)
         if not conv:
             raise AppError(404, "not_found", "Không tìm thấy hội thoại.")
+        sse_wanted = "text/event-stream" in (request.headers.get("accept") or "")
+        if old["personal_info"]:
+            msg = repeat_refusal(old, body.session_id)
+            if not sse_wanted:
+                return msg
+            events = [sse("delta", {"text": p}) for p in delta_pieces(msg["answer"])] + [sse("done", msg)]
+            return StreamingResponse(iter(events), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
         prep = prepare_chat(body.session_id, conv["conversation_id"], old["question"], None)
-        if "text/event-stream" in (request.headers.get("accept") or ""):
+        if sse_wanted:
             return StreamingResponse(stream_chat(prep, message_id), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
         return await run_in_threadpool(run_chat, prep, None, message_id)
 

@@ -835,3 +835,61 @@ def test_privacy_info(env):
     assert r["retention_days"] == 30 and r["title"] and all(set(x) == {"heading", "paragraphs"} and all(isinstance(p, str) for p in x["paragraphs"]) for x in r["sections"])
     text = {x["heading"]: " ".join(x["paragraphs"]) for x in r["sections"]}
     assert "30 ngày" in text["Thời gian lưu"] and "***" in text["Dữ liệu được lưu"] and "OpenAI" in text["Dịch vụ bên ngoài"] and "xóa hẳn" in text["Xóa dữ liệu"]
+
+
+@pytest.mark.parametrize("accept", ["application/json", "text/event-stream"])
+def test_regenerate_personal_info_repeats_refusal_without_pipeline(env, accept):
+    _refusal(env, "personal_info", cosine=None)
+    first = chat(env, "Điểm của sinh viên A47752 là bao nhiêu?").json()
+    assert env.deps.store.get_message(first["message_id"])["personal_info"] is True
+    env.pipe.answer = lambda *a, **k: pytest.fail("không được gọi pipeline với câu đã che")
+    mid, seen = first["message_id"], {first["message_id"]}
+    for _ in range(2):   # tạo lại bản tạo lại vẫn giữ cờ
+        r = env.c.post(f"/api/messages/{mid}/regenerate", json={"session_id": SID}, headers={"Accept": accept})
+        assert r.status_code == 200
+        if accept == "text/event-stream":
+            blocks = [b.split("\n") for b in r.text.strip().split("\n\n")]
+            m = json.loads(blocks[-1][1][6:])
+            assert "".join(json.loads(b[1][6:])["text"] for b in blocks if b[0] == "event: delta") == m["answer"]
+        else:
+            m = r.json()
+        assert m["answer"] == first["answer"] and m["refusal_kind"] == "personal_info" and m["reason"] == "personal_info" and m["citations"] == []
+        assert m["message_id"] not in seen and m["question"] == "Điểm của sinh viên *** là bao nhiêu?"
+        assert env.deps.store.get_message(mid)["replaced_by"] == m["message_id"] and env.deps.store.get_message(m["message_id"])["personal_info"] is True
+        mid = m["message_id"]
+        seen.add(mid)
+    d = env.c.get(f"/api/conversations/{first['conversation_id']}", params={"session_id": SID}).json()
+    assert [x["message_id"] for x in d["messages"]] == [mid]
+    assert env.c.post(f"/api/messages/{mid}/regenerate", json={"session_id": OTHER}).status_code == 404
+
+
+def test_regenerate_personal_info_is_still_rate_limited(env):
+    _refusal(env, "personal_info", cosine=None)
+    mid = chat(env, "Điểm của Nguyễn Văn An?").json()["message_id"]
+    codes = []
+    for _ in range(5):
+        r = env.c.post(f"/api/messages/{mid}/regenerate", json={"session_id": SID})
+        codes.append(r.status_code)
+        mid = r.json().get("message_id", mid)
+    assert codes == [200, 200, 200, 200, 429]
+
+
+def test_other_refusals_regenerate_through_pipeline(env):
+    _refusal(env, "not_in_context")
+    m = chat(env, "Học phí?").json()
+    assert env.deps.store.get_message(m["message_id"])["personal_info"] is False
+    env.pipe.answer = lambda q, ctx=None, config=None, mode=None, on_phase=None: SimpleNamespace(to_dict=lambda: ar(question=q, answer=CITED, citations=cites()))
+    assert env.c.post(f"/api/messages/{m['message_id']}/regenerate", json={"session_id": SID}).json()["status"] == "ok"
+
+
+def test_old_personal_info_rows_get_the_flag(tmp_path):
+    p = tmp_path / "old.db"
+    db = sqlite3.connect(p)
+    db.execute("CREATE TABLE messages (id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL, question TEXT NOT NULL, answer TEXT NOT NULL, citations_json TEXT NOT NULL DEFAULT '[]',"
+               " status TEXT NOT NULL, reason TEXT, clarify_json TEXT, retrieval_meta_json TEXT, usage_json TEXT, created_at TEXT NOT NULL, replaced_by TEXT)")
+    db.executemany("INSERT INTO messages(id,conversation_id,question,answer,status,reason,created_at) VALUES(?,'c','q','a','no_source',?,'2026-01-01')",
+                   [("msg_p", "personal_info"), ("msg_n", "low_score")])
+    db.commit()
+    db.close()
+    got = {m["message_id"]: (m["personal_info"], m["refusal_kind"]) for m in Store(p).list_messages("c")}
+    assert got == {"msg_p": (True, "personal_info"), "msg_n": (False, None)}
