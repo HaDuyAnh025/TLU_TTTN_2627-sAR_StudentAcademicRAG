@@ -730,7 +730,7 @@ def test_sse_streams_the_template(env):
 
 # ------------------------------------------------------------------------------------------------ quyền riêng tư
 @pytest.mark.parametrize("raw,masked", [
-    ("Em là A47752 muốn hỏi", "Em là *** muốn hỏi"), ("mã a12345.", "mã ***."), ("gọi 0912345678 nhé", "gọi *** nhé"), ("sđt 0912 345 678, 0912.345.678", "sđt ***, ***"),
+    ("Em là A00000 muốn hỏi", "Em là *** muốn hỏi"), ("mã a12345.", "mã ***."), ("gọi 0912345678 nhé", "gọi *** nhé"), ("sđt 0912 345 678, 0912.345.678", "sđt ***, ***"),
     ("+84 912 345 678", "***"), ("ĐT: 024 3858 7346.", "ĐT: ***."),
     ("Học phí 1.500.000 đồng, 650.000đ", "Học phí 1.500.000 đồng, 650.000đ"), ("Quyết định 0123/QĐ-ĐHTL ngày 01/09/2025", "Quyết định 0123/QĐ-ĐHTL ngày 01/09/2025"),
     ("mã học phần CS12345 và A123456", "mã học phần CS12345 và A123456"), ("năm học 2025 - 2026", "năm học 2025 - 2026"),
@@ -741,17 +741,17 @@ def test_mask(raw, masked):
 
 def test_stored_text_is_masked_but_pipeline_and_response_are_not(env, tmp_path):
     env.deps._store = Store(tmp_path / "app.db")
-    q = "Em là A47752, số 0912345678, học phí học lại bao nhiêu?"
+    q = "Em là A00000, số 0912345678, học phí học lại bao nhiêu?"
     env.pipe.answer = lambda qq, ctx=None, config=None, mode=None, on_phase=None: (env.pipe.calls.append((qq, ctx)),
-                                                                                  SimpleNamespace(to_dict=lambda: ar(question=qq, answer="Bạn A47752 liên hệ 0987654321 [1].", citations=cites())))[1]
+                                                                                  SimpleNamespace(to_dict=lambda: ar(question=qq, answer="Bạn A00000 liên hệ 0987654321 [1].", citations=cites())))[1]
     m = chat(env, q).json()
     assert env.pipe.calls[-1][0] == q and m["question"] == q and "0987654321" in m["answer"]
     d = env.c.get(f"/api/conversations/{m['conversation_id']}", params={"session_id": SID}).json()
     assert d["messages"][0]["question"] == "Em là ***, số ***, học phí học lại bao nhiêu?" and d["messages"][0]["answer"] == "Bạn *** liên hệ *** [1]."
-    assert "A47752" not in d["title"] and "***" in d["title"]
-    env.c.post("/api/feedback", json={"message_id": m["message_id"], "session_id": SID, "vote": "down", "note": "mã A47752"})
+    assert "A00000" not in d["title"] and "***" in d["title"]
+    env.c.post("/api/feedback", json={"message_id": m["message_id"], "session_id": SID, "vote": "down", "note": "mã A00000"})
     dump = "\n".join(env.deps.store.db.iterdump())
-    assert not any(s in dump for s in ("A47752", "0912345678", "0987654321"))
+    assert not any(s in dump for s in ("A00000", "0912345678", "0987654321"))
 
 
 def test_delete_removes_messages_and_feedback_but_keeps_test_candidates(env, tmp_path):
@@ -840,7 +840,7 @@ def test_privacy_info(env):
 @pytest.mark.parametrize("accept", ["application/json", "text/event-stream"])
 def test_regenerate_personal_info_repeats_refusal_without_pipeline(env, accept):
     _refusal(env, "personal_info", cosine=None)
-    first = chat(env, "Điểm của sinh viên A47752 là bao nhiêu?").json()
+    first = chat(env, "Điểm của sinh viên A00000 là bao nhiêu?").json()
     assert env.deps.store.get_message(first["message_id"])["personal_info"] is True
     env.pipe.answer = lambda *a, **k: pytest.fail("không được gọi pipeline với câu đã che")
     mid, seen = first["message_id"], {first["message_id"]}
@@ -910,8 +910,8 @@ def _v2_pipe(env, v2, retrieval_extra=None):
 
 def test_chat_passes_history_cache_flag_and_logs_rewrite_masked(env):
     env.deps.limiter.per_minute = 50
-    seen = _v2_pipe(env, {"rewrite": {"enabled": True, "max_history": 3}, "answer_cache": {"enabled": True}}, {"rewrite": "Em A47752 hỏi học phí?", "normalize": "học phí?"})
-    first = chat(env, "Câu 1, mã A47752?").json()
+    seen = _v2_pipe(env, {"rewrite": {"enabled": True, "max_history": 3}, "answer_cache": {"enabled": True}}, {"rewrite": "Em A00000 hỏi học phí?", "normalize": "học phí?"})
+    first = chat(env, "Câu 1, mã A00000?").json()
     cid = first["conversation_id"]
     assert seen[0] == {"use_cache": True}                                   # hội thoại mới: không có history
     _refusal_row = env.deps.store.add_message(cid, "Điểm của Trần Thị Bình?", "x", [], "no_source", "personal_info", None, None, None)
