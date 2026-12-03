@@ -303,6 +303,12 @@ class Store:
                 r["expected_match"] = "any"   # span của BẤT KỲ phiên bản nào cũng tính là trúng (bộ chấm)
             elif p["expected_behavior"] != "answer":
                 r.pop("expected_match", None)
+            if p["expected_behavior"] == "refuse" and not r.get("doc_type"):   # câu chưa từng có span: gắn nhãn ngoài phạm vi
+                r["doc_type"], r["type"] = "ngoai_pham_vi", "ngoai_pham_vi"
+                r.setdefault("oos_kind", "cung_linh_vuc")
+        if p.get("expected_match") == "any" and r["expected_behavior"] == "answer" and r.get("expected_match") != "any":
+            r["expected_match"] = "any"
+            changed.append("expected_match")
         if r.get("expected") and not r.get("doc_type"):
             r["doc_type"] = self.meta().get(r["expected"][0]["doc_id"], {}).get("doc_type") or ""
             changed.append("doc_type")
@@ -469,6 +475,8 @@ class Store:
                 p["khoa"] = sg["user_ctx_khoa_moi"]
             if sg.get("user_ctx_bac_moi"):
                 p["bac_dao_tao"] = sg["user_ctx_bac_moi"]
+            if sg.get("expected_match_moi"):
+                p["expected_match"] = sg["expected_match_moi"]
             if expected is not None:
                 p["expected"] = [{"doc_id": e["doc_id"], "char_start": e["char_start"], "char_end": e["char_end"]} for e in expected]
             if sg["action"] == "reject":
@@ -841,7 +849,7 @@ async function openIdx(i){idx=i;for(const e of $('list').querySelectorAll('.it')
  const d=await api('/api/q?id='+items[i].id);cur=d.q;docv=d.doc;sel=null;repl=-1;viewQ(d)}
 function overlapChip(v){if(v==null)return'';const c=v>0.7?'r':v>0.5?'w':'';return `<span class="chip ${c}" title="tỉ lệ token câu hỏi có trong span">trùng từ ${v}</span>`}
 function viewQ(d){const q=cur;const oos=q.expected_behavior==='refuse';
- $('main').innerHTML=`<div class="card"><div class="row"><b>${esc(q.id)}</b><span class="badge ${q.review.status}">${q.review.status}</span><span class="chip">${esc(q.doc_type)}</span><span class="chip">${esc(q.expected_behavior)}</span>
+ $('main').innerHTML=`<div class="card"><div class="row"><b>${esc(q.id)}</b><span class="badge ${q.review.status}">${q.review.status}</span><span class="chip">${esc(q.doc_type)}</span><span class="chip">${esc(q.expected_behavior)}</span>${q.expected_match?`<span class="chip w">expected_match ${esc(q.expected_match)}</span>`:''}
  ${q.split?`<span class="chip">${q.split}</span>`:''}${overlapChip(q.lexical_overlap)}${q.version_note?`<span class="chip w">${esc(q.version_note)}</span>`:''}${(q.flags||[]).map(f=>`<span class="chip w">${esc(f)}</span>`).join('')}<span class="hint">${esc(q.created_by)} · ${esc((q.gen||{}).model||'')}</span></div>
  ${q.nhom?`<div class="row"><span class="chip">nhóm ${esc(q.nhom)}</span><span class="hint">${esc(q.ghi_chu||'')}</span></div>`:''}${q.cau_hoi_truoc?`<div class="card" style="background:#eef2f7">Lượt trước của hội thoại: <b>${esc(q.cau_hoi_truoc)}</b></div>`:''}
  <div class="hint">Câu hỏi</div><textarea id="q_q" rows="2">${esc(q.question)}</textarea>
@@ -868,7 +876,7 @@ function autoUI(q){const a=q.auto_check;if(!a)return'';let h='';
 window.useAutoSpan=()=>{const a=cur.auto_check.chuyen_span;const olds=a.map(m=>m.tu.doc_id+':'+m.tu.char_start);cur.expected=cur.expected.filter(e=>!olds.includes(e.doc_id+':'+e.char_start)).concat(a.map(m=>m.den));
  flash('Đã đặt span mới vào danh sách (chưa lưu): bấm Lưu bản sửa (E) hoặc Xác nhận đề xuất');if($('spans'))refreshSpans()};
 function sugUI(q){const g=q.suggestion;if(!g)return'';const n={accept:'Chấp nhận',edit:'Sửa',reject:'Loại',unsure:'Không chắc'};
- const f=[g.cau_hoi_moi&&`câu hỏi → ${esc(g.cau_hoi_moi)}`,g.dap_an_moi&&`đáp án → ${esc(g.dap_an_moi)}`,g.expected_behavior_moi&&`hành vi → <b>${esc(g.expected_behavior_moi)}</b>`,g.user_ctx_khoa_moi!=null&&`khóa → <b>${g.user_ctx_khoa_moi}</b>`].filter(Boolean);
+ const f=[g.cau_hoi_moi&&`câu hỏi → ${esc(g.cau_hoi_moi)}`,g.dap_an_moi&&`đáp án → ${esc(g.dap_an_moi)}`,g.expected_behavior_moi&&`hành vi → <b>${esc(g.expected_behavior_moi)}</b>`,g.user_ctx_khoa_moi!=null&&`khóa → <b>${g.user_ctx_khoa_moi}</b>`,g.expected_match_moi&&`expected_match → <b>${esc(g.expected_match_moi)}</b> (chỉ được ghi khi bấm "Xác nhận đề xuất")`].filter(Boolean);
  return `<div class="card" style="background:#fff8e1"><b>Đề xuất từ ${esc(g.source)}${g.override?' (ghi đè)':''}: ${n[g.action]}</b>${g.applied_by?` <span class="chip">đã xác nhận bởi ${esc(g.applied_by)}</span>`:''}<br>${f.join('<br>')}${(g.canh_bao||[]).length?`<div style="color:#cf222e;font-weight:700;font-size:15px">⚠ ${g.canh_bao.map(esc).join(' · ')}${g.bat_chon_span?' — phải chọn/sửa span trước khi Xác nhận':''}</div>`:''}<div class="${(g.canh_bao||[]).length?'':'hint'}">${esc(g.ly_do||'')}</div>${g.user_ctx_bac_moi?`<br>bậc → <b>${esc(g.user_ctx_bac_moi)}</b>`:''}
  ${(g.spans_de_xuat||[]).length?`<button class="b pri" onclick="useSugSpans()">Dùng span đề xuất (${g.spans_de_xuat.length} span, ${new Set(g.spans_de_xuat.map(e=>e.doc_id)).size} tài liệu)</button> `:''}<button class="b ok" onclick="applySug()">Xác nhận đề xuất</button> <span class="hint">(áp dụng đề xuất; hoặc tự quyết bằng các nút bên dưới)</span></div>`}
 window.useSugSpans=async()=>{const g=cur.suggestion;if(!g||!(g.spans_de_xuat||[]).length||!$('spans'))return;
@@ -902,13 +910,17 @@ function bindSel(){bindSpanBtns();const d=$('doc');if(!d)return;d.onmouseup=()=>
 function collect(){const q={id:cur.id,question:$('q_q').value,type:$('q_t').value,khoa:$('q_k').value.trim()===''?null:$('q_k').value.trim(),expected_behavior:$('q_b').value,note:$('note').value,reason:$('rs').value,reviewer:$('who').value};
  if($('q_a'))q.answer_ref=$('q_a').value;if(cur.expected_behavior!=='refuse'&&$('q_b').value==='refuse')q.expected=[];else if($('spans'))q.expected=cur.expected.map(e=>({doc_id:e.doc_id,char_start:e.char_start,char_end:e.char_end}));
  if($('x_kt'))q.xac_nhan_kien_thuc_chung=$('x_kt').checked||null;if($('x_ten'))q.xac_nhan_ten=$('x_ten').checked||null;return q}
-async function act(a){if(!cur)return;const q=collect();if(!q.reviewer)return flash('Nhập tên người duyệt trước',1);q.action=a;const r=await api('/api/review',q);if(!r.ok)return flash(r.loi,1);flash(`${a}: ${r.status}`+(r.changed&&r.changed.length?` (đã sửa: ${r.changed.join(', ')})`:''));window._scrolled=0;await loadQueue(idx)}
+async function act(a,byKey){if(!cur)return;
+ if((a==='accept'||a==='edit')&&cur.suggestion&&!cur.suggestion.applied_by){   // lưu tay sẽ bỏ mất expected_match / đổi hành vi của đề xuất
+  if(byKey)return flash('Câu này có đề xuất chưa áp dụng: phím A/E bị chặn. Bấm nút "Xác nhận đề xuất".',1);
+  if(!confirm('Câu này có đề xuất chưa áp dụng. Lưu theo nội dung đang hiển thị và BỎ QUA đề xuất (không ghi expected_match, không đổi hành vi theo đề xuất)?'))return}
+ const q=collect();if(!q.reviewer)return flash('Nhập tên người duyệt trước',1);q.action=a;const r=await api('/api/review',q);if(!r.ok)return flash(r.loi,1);flash(`${a}: ${r.status}`+(r.changed&&r.changed.length?` (đã sửa: ${r.changed.join(', ')})`:''));window._scrolled=0;await loadQueue(idx)}
 function go(d){if(!items.length)return;const i=Math.max(0,Math.min(items.length-1,idx+d));window._scrolled=0;openIdx(i)}
 function probeUI(){return `<div class="row"><button class="b pri" id="pr">Chạy thử retrieval (hybrid, c2)</button><span class="hint">Xem kho có THẬT SỰ không chứa câu trả lời. Nếu có: Loại với lý do "kho có câu trả lời".</span></div><div id="pres"></div>`}
 async function probe(){$('pres').innerHTML='<span class="hint">đang chạy...</span>';const r=await api('/api/probe',{question:$('q_q').value,user_ctx:cur.user_ctx});
  if(!r.ok){$('pres').innerHTML=`<span class="err">${esc(r.loi)}</span>`;return}$('pres').innerHTML=r.top.map(t=>`<div class="probe"><b>#${t.rank}</b> điểm ${t.score} · ${esc(t.doc_id.slice(0,16))}<br>${esc(t.breadcrumb)}<br><span class="hint">${esc(t.snippet)}</span></div>`).join('')}
 document.addEventListener('keydown',e=>{if(e.target.matches('input,textarea,select')||e.ctrlKey||e.metaKey||e.altKey||(mode!=='llm'&&mode!=='oos'))return;const k=e.key.toLowerCase();
- if(k==='a')act('accept');else if(k==='e')act('edit');else if(k==='r')act('reject');else if(k==='u')act('unsure');else if(k==='j'||k==='arrowright')go(1);else if(k==='k'||k==='arrowleft')go(-1)});
+ if(k==='a')act('accept',true);else if(k==='e')act('edit',true);else if(k==='r')act('reject');else if(k==='u')act('unsure');else if(k==='j'||k==='arrowright')go(1);else if(k==='k'||k==='arrowleft')go(-1)});
 // ---- thêm câu người viết
 let addSpans=[],addDoc=null;
 function viewAdd(){addSpans=[];addDoc=null;sel=null;$('main').innerHTML=`<div class="card"><b>Thêm câu do người viết</b> <span class="hint">viết như sinh viên thật hỏi, rồi chọn span đáp án trên văn bản</span>
