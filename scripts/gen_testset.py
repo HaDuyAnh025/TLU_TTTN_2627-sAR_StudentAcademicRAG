@@ -6,6 +6,9 @@
   python scripts/gen_testset.py --split          # (SAU KHI duyệt xong) chia dev/test phân tầng theo seed; câu đã có split được giữ
   python scripts/gen_testset.py --merge a.jsonl b.jsonl   # gộp kết quả của nhiều người duyệt
   python scripts/gen_testset.py --stats          # số câu theo trạng thái / doc_type / type
+  python scripts/gen_testset.py --check --set test2   # kiểm bộ riêng test2
+  python scripts/gen_testset.py --split-test2    # chia test2 thành dev2/test2 (một lần)
+  python scripts/gen_testset.py --freeze-test2   # ghi data/eval/TEST2_FROZEN.md + docs/frozen/
 
 Chỉ ĐỌC data/processed/docs/ và configs/; chỉ GHI data/eval/ (questions.jsonl, testset_gen/).
 """
@@ -79,6 +82,9 @@ def main() -> None:
     ap.add_argument("--freeze-dev", action="store_true", help="ghi data/eval/DEV_FROZEN.md (sha256 tập dev + số câu theo behavior x doc_type)")
     ap.add_argument("--freeze-test", action="store_true", help="ghi data/eval/TESTSET_FROZEN.md (sha256 tập test + số câu theo nhóm LLM/human x behavior x doc_type); CHỈ ghi, không chạy test")
     ap.add_argument("--check", action="store_true", help="thống kê theo trạng thái/behavior/doc_type + kiểm tự động các câu còn dùng (chỉ đọc)")
+    ap.add_argument("--set", dest="qset", default="main", choices=["main", "test2"], help="với --check: bộ câu cần kiểm")
+    ap.add_argument("--split-test2", action="store_true", help="chia bộ test2 thành dev2/test2 theo configs/testset.yaml: test2_split")
+    ap.add_argument("--freeze-test2", action="store_true", help="ghi data/eval/TEST2_FROZEN.md và docs/frozen/TEST2_FROZEN_<ngày>.md; không chạy hệ thống")
     ap.add_argument("--checklist", action="store_true", help="xuất data/eval/review_checklist.xlsx + .md (không đổi review.status)")
     ap.add_argument("--skip-frozen-check", action="store_true", help="bỏ kiểm FROZEN.md mới (chỉ để thử)")
     ap.add_argument("--price-in", type=float, help="USD / 1 triệu token đầu vào (ghi đè configs/testset.yaml)")
@@ -92,6 +98,13 @@ def main() -> None:
     qpath, gdir = cfg["paths"]["questions"], cfg["paths"]["gen_dir"]
     gdir.mkdir(parents=True, exist_ok=True)
 
+    if a.split_test2 or a.freeze_test2:
+        from rag.evaluation import test2_set as S
+        if a.split_test2:
+            print(S.split(cfg))
+        if a.freeze_test2:
+            print(S.freeze(cfg))
+        return
     if a.checklist:
         from rag.evaluation import review_checklist as RC
         r = RC.export(qpath, qpath.parent)
@@ -139,7 +152,7 @@ def main() -> None:
     if a.check:
         import json as _json
         from rag.evaluation import testset_checks as TC
-        rows = T.load_questions(qpath)
+        rows = T.load_questions(cfg["paths"]["test2"] if a.qset == "test2" else qpath)
         print(_json.dumps({"thong_ke": TC.stats(rows), "kiem_tra": TC.run_checks(rows, G.load_doc_meta())}, ensure_ascii=False, indent=1))
         return
     if a.stats:

@@ -472,6 +472,62 @@ def _assign_splits_by_type(rows: list[dict], seed: int, dev_frac: float, statuse
     return added
 
 
+# ------------------------------------------------------------------ bộ riêng test2: chia dev2/test2
+TEST2_SPLITS = ("dev2", "test2")
+TEST2_FP_EXTRA = ("nhom", "source_tag", "history")   # đầu vào/nhãn báo cáo của test2, cũng nằm trong sha
+
+
+def source_tag(r: dict) -> str:
+    """Nhãn người viết câu, lấy từ đầu ghi_chu ([Người viết] / [AI viết])."""
+    m = re.match(r"\s*\[(Người viết|AI viết)\]", nfc(r.get("ghi_chu") or ""))
+    if not m:
+        raise ValueError(f"{r.get('id')}: ghi_chu không bắt đầu bằng [Người viết] hoặc [AI viết]")
+    return m.group(1)
+
+
+def assign_test2_split(rows: list[dict], cfg: dict, statuses=SCORED) -> dict[str, int]:
+    """Chia câu accepted/edited của bộ test2: đúng cfg["dev_n"] câu vào dev2, còn lại test2 (sửa tại chỗ split + source_tag).
+
+    Phân tầng nhom x expected_behavior bằng phần dư lớn nhất; mỗi nhom có >= min_dev_per_nhom câu ở dev2 và đa số ở test2.
+    Mỗi bản ghi (kể cả câu tiep_noi kèm history) là một đơn vị. Hòa thì theo seed. Đã chia rồi thì dừng (không chia lại)."""
+    if any(r.get("split") == "dev2" for r in rows):
+        raise ValueError("test2 đã được chia (đã có câu split=dev2): không chia lại")
+    live = sorted((r for r in rows if r["review"]["status"] in statuses), key=lambda r: r["id"])
+    dev_n, seed, low = int(cfg["dev_n"]), cfg.get("seed", 42), int(cfg.get("min_dev_per_nhom", 1))
+    cells: dict[tuple[str, str], list[dict]] = {}
+    for r in live:
+        cells.setdefault((r["nhom"], r["expected_behavior"]), []).append(r)
+    size = Counter(r["nhom"] for r in live)
+    cap = {g: (n - 1) // 2 for g, n in size.items()}   # đa số ở test2
+    if any(c < low for c in cap.values()) or not sum(min(low, c) for c in cap.values()) <= dev_n <= sum(cap.values()):
+        raise ValueError(f"không chia được dev_n={dev_n} với các nhóm {dict(size)}")
+    rng = random.Random(f"{seed}|test2|tie")
+    keys = sorted(cells)
+    tie = {k: rng.random() for k in keys}
+    quota = {k: len(cells[k]) * dev_n / len(live) for k in keys}
+    alloc = {k: int(quota[k] + 1e-9) for k in keys}
+    got = lambda g: sum(n for (gg, _), n in alloc.items() if gg == g)  # noqa: E731
+    rank = lambda k: (-round(quota[k] - alloc[k], 9), tie[k])  # noqa: E731  (phần dư lớn trước)
+    for g in sorted(size):
+        while got(g) < low:
+            alloc[min((k for k in keys if k[0] == g and alloc[k] < len(cells[k])), key=rank)] += 1
+        while got(g) > cap[g]:
+            alloc[max((k for k in keys if k[0] == g and alloc[k] > 0), key=rank)] -= 1
+    while sum(alloc.values()) < dev_n:
+        alloc[min((k for k in keys if alloc[k] < len(cells[k]) and got(k[0]) < cap[k[0]]), key=rank)] += 1
+    while sum(alloc.values()) > dev_n:
+        alloc[max((k for k in keys if alloc[k] > 0 and got(k[0]) > low), key=rank)] -= 1
+    for r in rows:
+        r["source_tag"] = source_tag(r)
+        r["split"] = ""
+    for k in keys:
+        order = list(cells[k])
+        random.Random(f"{seed}|test2|{k[0]}|{k[1]}").shuffle(order)
+        for i, r in enumerate(order):
+            r["split"] = "dev2" if i < alloc[k] else "test2"
+    return {s: sum(1 for r in live if r["split"] == s) for s in TEST2_SPLITS}
+
+
 # ------------------------------------------------------------------ gộp kết quả của nhiều người duyệt
 def merge_reviews(base: list[dict], others: list[list[dict]]) -> tuple[list[dict], dict]:
     """Gộp các bản questions.jsonl do nhiều người duyệt (mỗi người một hàng đợi riêng) vào `base`.
@@ -500,12 +556,13 @@ def merge_reviews(base: list[dict], others: list[list[dict]]) -> tuple[list[dict
     return [by_id[i] for i in order], st
 
 
-def split_fingerprint(rows: list[dict], split: str) -> dict:
-    """sha256 của tập câu một split (theo id + nội dung chấm) và đếm theo expected_behavior x doc_type. Chỉ câu accepted/edited."""
+def split_fingerprint(rows: list[dict], split: str, extra: tuple[str, ...] = ()) -> dict:
+    """sha256 của tập câu một split (theo id + nội dung chấm) và đếm theo expected_behavior x doc_type. Chỉ câu accepted/edited.
+    extra: trường đưa thêm vào sha (test2); mặc định rỗng nên sha của dev/test cũ không đổi."""
     qs = sorted((r for r in rows if r["review"]["status"] in SCORED and r.get("split") == split), key=lambda r: r["id"])
     canon = [{"id": r["id"], "question": r["question"], "user_ctx": r.get("user_ctx"), "expected_behavior": r["expected_behavior"], "type": r["type"],
               "doc_type": r["doc_type"], "answer_ref": r.get("answer_ref", ""), "expected_match": r.get("expected_match"),
-              "expected": [[e["doc_id"], e["char_start"], e["char_end"]] for e in r.get("expected") or []]} for r in qs]
+              "expected": [[e["doc_id"], e["char_start"], e["char_end"]] for e in r.get("expected") or []], **{k: r.get(k) for k in extra}} for r in qs]
     sha = hashlib.sha256(json.dumps(canon, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
     counts: dict[tuple, int] = {}
     for r in qs:

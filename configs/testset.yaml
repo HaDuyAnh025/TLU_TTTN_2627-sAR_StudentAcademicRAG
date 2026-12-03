@@ -12,6 +12,13 @@ split:                        # quy tắc chia (gen_testset.py --split); câu đ
   #   q0150: đổi refuse -> ask_clarify_or_multi_version (điều "Tổ chức đăng ký học" khác nhau theo phiên bản quy chế) sau khi xem kết quả dev
   pinned_dev: [q0092, q0150]
   group_by: doc               # cùng doc_id (= cùng đợt/thông báo) thì cùng split; phân tầng expected_behavior x doc_type, seed cố định ở trên
+# Chia bộ riêng test2 (gen_testset.py --split-test2). Chia MỘT lần rồi đóng băng (data/eval/TEST2_FROZEN.md).
+#   - dev2 = đúng dev_n câu accepted/edited, test2 = phần còn lại (câu Loại/Không chắc không tính)
+#   - phân tầng nhom (khong_dau, viet_tat, ngan, tiep_noi, ngoai_pham_vi) x expected_behavior, phần dư lớn nhất, hòa theo seed
+#   - mỗi nhom có >= min_dev_per_nhom câu ở dev2 và ĐA SỐ ở test2
+#   - câu tiep_noi (kèm history) là một đơn vị, không tách
+#   - source_tag (Người viết / AI viết) lấy từ ghi_chu, giữ để báo cáo tách nhóm
+test2_split: {seed: 42, dev_n: 15, min_dev_per_nhom: 1}
 overgen: 0.4                  # sinh dư 40% để còn loại
 
 generation:
