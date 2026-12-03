@@ -344,8 +344,8 @@ def register(app: FastAPI, deps: AppDeps, get_pipeline) -> None:
 
     @app.get("/api/privacy-info")
     def privacy_info():
-        from rag.config import load_config
-        cache = load_config("v2").get("answer_cache") or {}
+        from rag.generation.llm import app_v2
+        cache = app_v2().get("answer_cache") or {}
         return PV.info(deps.retention_days, int(cache.get("ttl_days", 7)) if cache.get("enabled") else None)
 
     @app.get("/api/conversations")

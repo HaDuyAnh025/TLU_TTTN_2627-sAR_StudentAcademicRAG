@@ -1,18 +1,20 @@
-# Cải tiến Tuần 6 (v2). Khai báo và quy tắc chọn: docs/eval_plan_v2.md.
-# MẶC ĐỊNH TẮT HẾT = đúng hệ thống v1 đóng băng. Chỉ bật làm mặc định của app sau khi có kết quả test2.
+# Hệ thống v2 (cải tiến Tuần 6). Khai báo + quy tắc chọn: docs/eval_plan_v2.md; kết quả: docs/eval_v2_results.md.
+# CHỈ ỨNG DỤNG (uvicorn app.main:app) dùng file này. Script đánh giá và dòng lệnh dùng llm_config() = v1 đóng băng, trừ khi truyền cờ tường minh.
+# Đặt app_enabled: false để ứng dụng chạy lại v1.
+app_enabled: true
 
-# A. Hội thoại nhiều lượt: có history thì viết lại câu hiện tại thành câu độc lập (LLM: model/temperature ở llm.yaml)
-rewrite: {enabled: false, max_history: 3, max_tokens: 120}
+# A. Hội thoại nhiều lượt: có history thì viết lại câu hiện tại thành câu độc lập
+rewrite: {enabled: true, max_history: 3, max_tokens: 120}
 
-# B. Chuẩn hóa câu hỏi: b0 = không (v1) | b1 = viết tắt (abbrev.yaml) + khôi phục dấu bằng LLM | b2 = b1 + truy hồi cả câu đầu vào và câu chuẩn
-normalize: {mode: b0, max_tokens: 120}
+# B. Chuẩn hóa câu hỏi: b0 = không | b1 = viết tắt (abbrev.yaml) + khôi phục dấu | b2 = b1 + multi-query
+# CHỌN b1 trên dev ∪ dev2 (run 20261203-173359_v2_dev)
+normalize: {mode: b1, max_tokens: 120}
 
-# C. Cổng từ chối: g0 = OR dense/bm25 theo llm.yaml (v1) | g1 = chỉ dense | g2 = dense HOẶC bm25 / số term truy vấn
-# Ngưỡng g1/g2 để null cho tới khi chọn trên dev ∪ dev2; bật g1/g2 khi còn null là lỗi.
+# C. Cổng từ chối: CHỌN g0 = giữ ngưỡng v1 trong llm.yaml (g1/g2 bị loại vì chặn câu refuse kém hơn)
 gate:
   mode: g0
   g1: {min_dense_cosine: null}
   g2: {min_dense_cosine: null, min_bm25_per_term: null}
 
-# D. Cache câu trả lời (chỉ API chat dùng; đánh giá và /api/ask không dùng). Không cache câu thông tin cá nhân, câu hỏi lại khóa, hay khi tạo lại.
-answer_cache: {enabled: false, ttl_days: 7, path: data/cache/answers.sqlite}
+# D. Cache câu trả lời (chỉ API chat dùng). Không cache câu thông tin cá nhân, câu hỏi lại khóa, hay khi tạo lại.
+answer_cache: {enabled: true, ttl_days: 7, path: data/cache/answers.sqlite}

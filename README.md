@@ -143,6 +143,8 @@ python scripts/hash_admin_password.py            # nhập mật khẩu, dán has
 uvicorn app.main:app --port 8000                 # frontend: NEXT_PUBLIC_API_BASE=http://localhost:8000
 ```
 
+Ứng dụng chạy hệ thống v2 theo `configs/v2.yaml` (`app_enabled: false` để về v1); kết quả so sánh: [`docs/eval_v2_results.md`](docs/eval_v2_results.md).
+
 Dữ liệu ứng dụng lưu ở `data/app/app.db` (gitignore); làm sạch trước demo: `python scripts/reset_app_db.py --yes` (sao lưu rồi xóa). Quản trị chỉ xếp hàng tài liệu tải lên; reindex/xóa tài liệu đã index trả 409 vì kho đang đóng băng.
 
 ## Lộ trình

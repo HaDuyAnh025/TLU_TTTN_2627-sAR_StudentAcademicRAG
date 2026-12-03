@@ -106,8 +106,9 @@ def create_app(pipeline=None, health_fn=None, warmup: bool | None = None, deps=N
     def get_pipeline():
         with lock:
             if state["pipeline"] is None:
+                from rag.generation.llm import app_llm_config
                 from rag.pipeline import Pipeline
-                state["pipeline"] = Pipeline()
+                state["pipeline"] = Pipeline(app_llm_config())   # configs/v2.yaml: app_enabled
         return state["pipeline"]
 
     @asynccontextmanager

@@ -25,11 +25,21 @@ class LLMResult:
 
 def llm_config() -> dict:
     cfg = load_config("llm")
-    cfg["v2"] = load_config("v2")   # cờ cải tiến v2, mặc định tắt hết (= v1)
     cfg["usage_log"] = ROOT / cfg["usage_log"]
     if cfg.get("metrics_log"):
         cfg["metrics_log"] = ROOT / cfg["metrics_log"]
     return cfg
+
+
+def app_v2() -> dict:
+    """Cờ v2 mà ỨNG DỤNG dùng (configs/v2.yaml); app_enabled: false -> {} (= v1)."""
+    v2 = load_config("v2")
+    return v2 if v2.pop("app_enabled", False) else {}
+
+
+def app_llm_config() -> dict:
+    """Cấu hình pipeline của ứng dụng. Đánh giá và script dùng llm_config() (v1) rồi tự truyền cờ v2 khi cần."""
+    return {**llm_config(), "v2": app_v2()}
 
 
 def cost_usd(cfg: dict, input_tokens: int, output_tokens: int) -> float | None:

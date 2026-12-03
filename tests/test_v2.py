@@ -14,7 +14,7 @@ import pytest  # noqa: E402
 from rag.config import load_config  # noqa: E402
 from rag.generation import query_rewrite as QR  # noqa: E402
 from rag.generation.answer_cache import AnswerCache, make_key  # noqa: E402
-from rag.generation.llm import LLMResult, llm_config  # noqa: E402
+from rag.generation.llm import LLMResult, app_llm_config, llm_config  # noqa: E402
 from rag.pipeline import Pipeline  # noqa: E402
 
 ABBREV = load_config("abbrev")
@@ -60,10 +60,15 @@ def mk(v2=None, llm=None, retriever=None, **kw) -> Pipeline:
 
 
 # ------------------------------------------------------------------ mặc định = v1
-def test_shipped_config_has_everything_off():
-    v2 = load_config("v2")
-    assert v2["rewrite"]["enabled"] is False and v2["normalize"]["mode"] == "b0" and v2["gate"]["mode"] == "g0" and v2["answer_cache"]["enabled"] is False
-    assert llm_config()["v2"] == v2
+def test_evaluation_config_is_v1_and_app_config_is_the_chosen_v2(monkeypatch):
+    assert "v2" not in llm_config()                                   # script/đánh giá = v1 đóng băng
+    v2 = app_llm_config()["v2"]
+    assert v2["rewrite"]["enabled"] is True and v2["normalize"]["mode"] == "b1" and v2["gate"]["mode"] == "g0" and v2["answer_cache"]["enabled"] is True
+    assert Pipeline(app_llm_config()).gate_thresholds()["min_bm25"] == llm_config()["refusal"]["min_bm25"]
+    from rag.generation import llm as L
+    real = L.load_config
+    monkeypatch.setattr(L, "load_config", lambda n: {**real(n), "app_enabled": False} if n == "v2" else real(n))
+    assert app_llm_config()["v2"] == {}                               # cờ giữ lại v1
 
 
 def test_flags_off_means_one_retrieval_one_answer_call_with_original_question():

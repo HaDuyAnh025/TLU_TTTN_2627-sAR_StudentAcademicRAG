@@ -3,7 +3,7 @@
 Nguồn: `docs/ui-design/SPEC.md` mục 6 và kiểu của frontend `frontend/src/lib/types.ts`. Mã: `app/routes.py`, `src/rag/app_store/`. Phần **(mở rộng)** là chỗ khác/thêm so với SPEC.
 
 Chạy: `uvicorn app.main:app --port 8000` (từ thư mục gốc repo). Frontend đặt `NEXT_PUBLIC_API_BASE=http://localhost:8000`. CORS mặc định cho `http://localhost:3000` (ghi đè bằng `APP_CORS_ORIGINS`).
-Pipeline đóng băng không đổi: c2 + hybrid RRF (không rerank), cổng từ chối `dense < 0.4640 HOẶC bm25 < 18.04`, `v5_json_quote` + `fuzzy`, prompt v4. `POST /api/ask` và `GET /api/health` giữ nguyên.
+Phần đóng băng không đổi: c2 + hybrid RRF (không rerank), cổng từ chối `dense < 0.4640 HOẶC bm25 < 18.04`, `v5_json_quote` + `fuzzy`, prompt v4. Từ v2 ứng dụng thêm tiền xử lý câu hỏi (mục 3b). Định dạng `POST /api/ask` và `GET /api/health` giữ nguyên.
 
 ## 1. Kiểu dữ liệu
 
@@ -92,7 +92,8 @@ Các event (`event:` + `data:` JSON): `status` `{phase: retrieving|deciding|gene
 | `PATCH /api/admin/feedback/{id}` `{handled?, in_test_set?}` → `AdminFeedbackItem` | `in_test_set: false→true` ghi thêm một dòng vào `data/eval/feedback_candidates.jsonl` (KHÔNG đụng `questions.jsonl`) |
 | `GET /api/admin/feedback/export.csv` | UTF-8 có BOM; cột `chunk_da_dung` chỉ gồm `tên tài liệu / trang N` (không điểm, không chunk_id) |
 
-## 3b. Tính năng v2 (cờ trong `configs/v2.yaml`, mặc định tắt)
+## 3b. Tính năng v2 (cờ trong `configs/v2.yaml`; ứng dụng đang bật: A + b1 + g0 + cache)
+`app_enabled: false` thì ứng dụng chạy lại v1. `/api/ask` dùng cùng pipeline với `/api/chat`.
 Không đổi hợp đồng. Khi bật: `POST /api/chat` gửi tối đa 3 câu hỏi trước của hội thoại (bản đã che, bỏ câu `personal_info`) cho bước viết lại câu; câu viết lại / câu chuẩn được ghi (đã che) vào `retrieval_meta`; cache câu trả lời (TTL 7 ngày, không dùng khi tạo lại, không cache câu cá nhân hay câu có mã sinh viên / số điện thoại). `/api/ask` không có history và không dùng cache.
 
 ## 4. Mã lỗi
