@@ -45,6 +45,8 @@ export interface UserCtx {
 /** Giai đoạn backend đang chạy khi trả lời (sự kiện SSE "status"). */
 export type ChatPhase = "retrieving" | "deciding" | "generating" | "checking";
 
+export type RefusalKind = "personal_info" | "out_of_scope" | "not_found";
+
 export interface AnswerMessage {
   message_id: string;
   conversation_id: string;
@@ -54,6 +56,8 @@ export interface AnswerMessage {
   status: "ok" | "no_source" | "need_khoa";
   /** Khi status = "no_source". */
   reason?: "low_score" | "not_in_context" | "personal_info" | "quote_not_in_context";
+  /** Khi status = "no_source": loại từ chối do tầng API phân (tin nhắn cũ không có). */
+  refusal_kind?: RefusalKind;
   /** Khi status = "need_khoa". */
   clarify?: { prompt: string; options: ClarifyOption[] };
   /** Ngữ cảnh người dùng backend đã áp dụng. */

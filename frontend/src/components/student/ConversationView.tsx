@@ -447,7 +447,15 @@ export function ConversationView({ conversationId }: { conversationId: string })
         open={deleteOpen}
         onOpenChange={setDeleteOpen}
         title="Xóa cuộc trò chuyện này?"
-        description={`“${title}” sẽ bị xóa. Xóa vĩnh viễn, không khôi phục được. Bạn sẽ được đưa về màn hình bắt đầu.`}
+        description={
+          <>
+            “{title}” sẽ bị xóa. Xóa vĩnh viễn, không khôi phục được. Bạn sẽ được đưa về màn hình bắt
+            đầu.
+            <span className="mt-2 block text-caption text-text-muted">
+              Riêng phản hồi đã được quản trị viên đưa vào bộ kiểm thử được giữ ẩn danh.
+            </span>
+          </>
+        }
         footer={
           <>
             <Button variant="secondary" disabled={deleting} onClick={() => setDeleteOpen(false)}>

@@ -2,7 +2,7 @@ import clsx from "clsx";
 import { AlertCircle, Check, Loader2 } from "lucide-react";
 import type { ReactNode } from "react";
 
-export type BadgeTone = "success" | "processing" | "error" | "neutral" | "file";
+export type BadgeTone = "success" | "processing" | "error" | "neutral" | "file" | "outline";
 
 const TONES: Record<BadgeTone, string> = {
   success: "bg-success-bg text-success",
@@ -10,6 +10,7 @@ const TONES: Record<BadgeTone, string> = {
   error: "bg-error-bg text-error-text",
   neutral: "bg-bg-subtle text-text-tertiary",
   file: "bg-bg-subtle text-text-tertiary",
+  outline: "border border-border-strong bg-bg-surface text-text-label",
 };
 
 export interface BadgeProps {

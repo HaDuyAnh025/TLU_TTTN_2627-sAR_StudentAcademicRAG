@@ -49,7 +49,7 @@ Sidebar có viền phải 1px `#E3E6EB`, nền trắng; khi màn hẹp các cộ
 2. Nút chính “+ Cuộc trò chuyện mới” (full width).
 3. Ô tìm “Tìm cuộc trò chuyện” (lọc lịch sử theo tên, có trạng thái rỗng).
 4. Lịch sử nhóm theo **Hôm nay / 7 ngày trước / Tháng trước** (overline). Mục: icon chat + tên 1 dòng, cắt “…”. Mục đang mở: nền navy 10%, chữ navy đậm, `aria-current="page"`.
-5. Chân: icon info + “Không cần đăng nhập. Lịch sử hội thoại chỉ được lưu trên trình duyệt này.” + nút phụ “Xóa toàn bộ lịch sử”.
+5. Chân: icon info + “Không cần đăng nhập. Câu hỏi được lưu ẩn danh và tự xóa sau 30 ngày không hoạt động, dùng để hiển thị lịch sử và cải thiện hệ thống; không nhập thông tin cá nhân.” + link “Chính sách dữ liệu” (trang `/privacy`) + nút phụ “Xóa toàn bộ lịch sử”.
 
 ### Sidebar quản trị (dùng chung A2–A4)
 Logo lockup (dòng phụ “Quản trị”) · mục **Tài liệu** · mục **Phản hồi** (badge đỏ số phản hồi Sai chưa xử lý) · chân: “Mở trang sinh viên”, “Đăng xuất”.

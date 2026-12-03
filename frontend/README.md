@@ -123,7 +123,7 @@ frontend/
 - **Hội thoại mới:** màn 1 chuyển sang `/c/new-<uuid>` (câu hỏi giữ trong `sessionStorage`); `POST /api/chat` không kèm
   `conversation_id` tạo hội thoại, URL đổi thành `/c/conv_…`.
 - **`session_id`:** UUID tạo một lần, lưu `localStorage` (`sar_session_id`).
-- **Trạng thái câu trả lời:** `ok`, `no_source` (câu riêng khi `reason=personal_info`), `need_khoa` (nút chọn khóa; khóa đã chọn
+- **Trạng thái câu trả lời:** `ok`, `no_source` (nhãn theo `refusal_kind`, nội dung lấy nguyên từ `answer`), `need_khoa` (nút chọn khóa; khóa đã chọn
   lấy từ `user_ctx` của API, `sar_khoa_<conversation_id>` trong `localStorage` chỉ là dự phòng).
 - **Kho tài liệu đóng băng:** re-index/xóa nhận `409 frozen_index` (hiện như thông báo); tải lên chỉ vào hàng chờ.
 - **Không hiển thị điểm:** `rerank_score` là điểm RRF, chỉ dùng thứ hạng.
@@ -133,12 +133,9 @@ frontend/
 Sinh viên không đăng nhập. Ở chế độ thật, câu hỏi, câu trả lời và đánh giá được **lưu ẩn danh trên máy chủ**; trình duyệt chỉ giữ
 `session_id`. (Ở chế độ mock, mọi thứ nằm trong `localStorage`.)
 
-Chữ trên giao diện (sidebar, hộp thoại xóa, `/privacy`) cam kết **lưu tối đa 30 ngày** và **xóa vĩnh viễn**. Chỉ dùng thật khi
-backend đã có đủ:
-
-- tự xóa dữ liệu quá hạn 30 ngày;
-- xóa hội thoại là xóa hẳn (tin nhắn, đánh giá); bản sao đã đưa vào bộ kiểm thử được giữ và trang `/privacy` nói rõ điều đó;
-- `GET /api/privacy-info` trả `{title, updated_at?, sections: [{heading, paragraphs: string[]}]}` (dạng frontend đang đọc).
+Câu hỏi được lưu ẩn danh và **tự xóa sau 30 ngày không hoạt động** (`retention_days` trong `configs/app.yaml`); người dùng
+tự xóa thì **xóa vĩnh viễn**. Riêng phản hồi đã được quản trị viên đưa vào bộ kiểm thử được giữ ẩn danh. Nội dung `/privacy` lấy từ
+`GET /api/privacy-info`; đổi `retention_days` thì phải đổi cả chữ ở sidebar và bản tĩnh dự phòng (`services/privacy.service.ts`).
 
 ## Giới hạn đã biết
 

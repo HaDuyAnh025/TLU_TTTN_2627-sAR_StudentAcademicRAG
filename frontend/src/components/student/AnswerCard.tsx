@@ -2,10 +2,12 @@
 
 import clsx from "clsx";
 import {
+  Ban,
   BookOpen,
   Check,
   Copy,
   Loader2,
+  Lock,
   RefreshCw,
   Search,
   ThumbsDown,
@@ -16,12 +18,18 @@ import { FeedbackWrongForm } from "@/components/student/FeedbackWrongForm";
 import type { WrongFormValue } from "@/components/student/FeedbackWrongForm";
 import { SourceCard } from "@/components/student/SourceCard";
 import { Badge } from "@/components/ui/Badge";
+import type { BadgeTone } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { useToast } from "@/components/ui/Toast";
 import { FEEDBACK_REASON_LABELS } from "@/lib/constants";
 import { AnswerContent } from "@/lib/markdown";
 import { getOrCreateSessionId } from "@/lib/storage";
-import type { AnswerMessage, ClarifyOption, MessageFeedback } from "@/lib/types";
+import type {
+  AnswerMessage,
+  ClarifyOption,
+  MessageFeedback,
+  RefusalKind,
+} from "@/lib/types";
 import { errorMessage } from "@/services/api";
 import { regenerate, sendFeedback } from "@/services/chat.service";
 
@@ -38,8 +46,18 @@ export interface AnswerCardProps {
   busy: boolean;
 }
 
-const PERSONAL_INFO_ANSWER =
-  "Mình không tra cứu được thông tin cá nhân, bạn liên hệ phòng Đào tạo hoặc tra cứu trên cổng sinh viên.";
+const REFUSAL_BADGES: Record<RefusalKind, { label: string; tone: BadgeTone; Icon: typeof Lock }> = {
+  personal_info: { label: "Thông tin cá nhân", tone: "processing", Icon: Lock },
+  out_of_scope: { label: "Ngoài phạm vi", tone: "neutral", Icon: Ban },
+  not_found: { label: "Chưa tìm thấy trong văn bản", tone: "outline", Icon: Search },
+};
+
+/** Tin nhắn cũ (hoặc mock) không có refusal_kind. */
+const DEFAULT_REFUSAL_BADGE = {
+  label: "Không tìm thấy nguồn phù hợp",
+  tone: "processing" as BadgeTone,
+  Icon: Search,
+};
 
 export function AnswerCard({
   message,
@@ -118,13 +136,15 @@ export function AnswerCard({
   }
 
   if (message.status === "no_source") {
+    const badge =
+      (message.refusal_kind && REFUSAL_BADGES[message.refusal_kind]) || DEFAULT_REFUSAL_BADGE;
     return (
       <article className="rounded-xl border border-border-default bg-bg-surface p-6">
-        <Badge tone="processing" icon={<Search size={12} aria-hidden="true" />}>
-          Không tìm thấy nguồn phù hợp
+        <Badge tone={badge.tone} icon={<badge.Icon size={12} aria-hidden="true" />}>
+          {badge.label}
         </Badge>
         <p className="mt-3 whitespace-pre-line text-body-lg text-text-primary">
-          {message.reason === "personal_info" ? PERSONAL_INFO_ANSWER : message.answer}
+          {message.answer}
         </p>
       </article>
     );

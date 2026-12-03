@@ -184,8 +184,8 @@ export function SidebarStudent() {
         <p className="flex items-start gap-2 text-caption-sm text-text-muted">
           <Info size={14} aria-hidden="true" className="mt-0.5 shrink-0" />
           <span>
-            Không cần đăng nhập. Câu hỏi được lưu ẩn danh tối đa 30 ngày để hiển thị lịch sử và cải
-            thiện hệ thống; không nhập thông tin cá nhân.{" "}
+            Không cần đăng nhập. Câu hỏi được lưu ẩn danh và tự xóa sau 30 ngày không hoạt động, dùng
+            để hiển thị lịch sử và cải thiện hệ thống; không nhập thông tin cá nhân.{" "}
             <Link href="/privacy" className="font-medium text-brand-navy underline">
               Chính sách dữ liệu
             </Link>
@@ -206,7 +206,15 @@ export function SidebarStudent() {
         open={confirmOpen}
         onOpenChange={setConfirmOpen}
         title="Xóa toàn bộ lịch sử?"
-        description={`${conversations.length} cuộc trò chuyện của trình duyệt này sẽ bị xóa. Xóa vĩnh viễn, không khôi phục được.`}
+        description={
+          <>
+            {conversations.length} cuộc trò chuyện của trình duyệt này sẽ bị xóa. Xóa vĩnh viễn, không khôi
+            phục được.
+            <span className="mt-2 block text-caption text-text-muted">
+              Riêng phản hồi đã được quản trị viên đưa vào bộ kiểm thử được giữ ẩn danh.
+            </span>
+          </>
+        }
         footer={
           <>
             <Button variant="secondary" onClick={() => setConfirmOpen(false)}>

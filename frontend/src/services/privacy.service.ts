@@ -33,7 +33,9 @@ export const STATIC_PRIVACY_INFO: PrivacyInfo = {
     },
     {
       heading: "Thời gian lưu",
-      paragraphs: ["Tối đa 30 ngày."],
+      paragraphs: [
+        "Câu hỏi được lưu ẩn danh và tự xóa sau 30 ngày không hoạt động: hội thoại không có tin nhắn mới quá 30 ngày bị xóa hẳn.",
+      ],
     },
     {
       heading: "Dịch vụ bên ngoài",
@@ -45,7 +47,7 @@ export const STATIC_PRIVACY_INFO: PrivacyInfo = {
       heading: "Xóa dữ liệu",
       paragraphs: [
         "Bạn có thể dùng “Xóa hội thoại” hoặc “Xóa toàn bộ lịch sử”. Xóa vĩnh viễn, không khôi phục được.",
-        "Riêng đánh giá đã được quản trị viên đưa vào bộ kiểm thử thì bản sao câu hỏi và câu trả lời vẫn được giữ.",
+        "Riêng phản hồi đã được quản trị viên đưa vào bộ kiểm thử được giữ ẩn danh.",
       ],
     },
     {
