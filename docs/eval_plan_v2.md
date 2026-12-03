@@ -16,7 +16,12 @@ Không có `TEST2_FROZEN.md` thì chưa chạy chọn.
 
 (Bổ sung sau commit đầu, trước mọi lần chạy đánh giá: `TEST2_FROZEN.md` được ghi 2026-12-03 17:08, cùng lúc kế hoạch được commit; bản lưu `docs/frozen/TEST2_FROZEN_2026-12-03.md`.)
 
-**Khai báo rò rỉ:** trước khi viết kế hoạch và mã, khi xem định dạng file `data/eval/test2.jsonl`, người cài đặt đã nhìn thấy **một câu** của test2 (id `t2_027`, nhóm `tiep_noi`) cùng số câu theo `nhom`. Theo `TEST2_FROZEN.md`, câu này thuộc **dev2** (tập chọn), không thuộc test2. Câu này không được dùng làm ví dụ trong prompt, từ điển viết tắt hay test. Từ điển viết tắt chỉ gồm đúng các mục được nêu trong đặc tả. Khi báo cáo test2, ghi kèm ghi chú này.
+## 1b. Rò rỉ đã biết (khai báo trước khi chạy)
+
+- Trước khi viết kế hoạch và mã, khi xem định dạng file `data/eval/test2.jsonl`, người cài đặt đã nhìn thấy câu `t2_027` (nhóm `tiep_noi`, thuộc **dev2**) cùng số câu theo `nhom`.
+- Câu `t2_027` (dev2) từng bị chép nguyên văn vào file test của bộ chấm ở commit `da8e194` (đã thay bằng câu bịa ở `136fdd9`).
+- Câu này không được dùng làm ví dụ trong prompt, từ điển viết tắt hay test của v2. Từ điển viết tắt chỉ gồm đúng các mục được nêu trong đặc tả.
+- 11 câu có số trong đáp án vàng không nằm trong span: `t2_003, t2_007, t2_010, t2_011, t2_014, t2_018, t2_023, t2_025, t2_027, t2_030, t2_032`. Giữ nguyên, áp như nhau cho v1 và v2.
 
 ## 2. Hệ thống và ứng viên
 
@@ -53,12 +58,19 @@ Lưới {B0, B1, B2} × {G0, G1, G2}, chạy end-to-end trên dev ∪ dev2 (A lu
 3. Hòa accuracy: chọn chi phí thấp hơn; vẫn hòa thì latency p50 thấp hơn.
 4. Không cấu hình nào đạt ràng buộc: v2 = A + B0 + G0.
 
-Bảng báo cáo: accuracy, refuse_correct, refuse_wrong, judge trung bình, number_recall, Recall@budget, chi phí, latency p50 — tách dev / dev2 / theo `nhom`. Judge, number_recall, citation_hit định nghĩa như `eval_plan_final.md` mục 3. Trần chi phí chạy chọn: 2 USD, dry-run trước.
+Bảng báo cáo: accuracy, refuse_correct, refuse_wrong, judge trung bình, number_recall, Recall@budget, chi phí, latency p50 — tách dev / dev2 / theo `nhom`. Judge, number_recall, citation_hit định nghĩa như `eval_plan_final.md` mục 3. Trần chi phí của runner `scripts/eval_v2.py`: **2 USD cho chọn, test2 và post-hoc cộng lại** (sổ `data/eval/runs/V2_COST.json`), dry-run trước.
+
+Cách chạy (cố định trước):
+- Lời gọi LLM giống hệt nhau (cùng prompt, tham số) giữa các hệ thống chỉ gọi một lần rồi dùng lại; chi phí và latency mỗi hệ thống vẫn tính đủ lời gọi đó. Nhờ vậy khác biệt giữa các ô không do nhiễu sinh của cùng một prompt.
+- Embedding câu hỏi dùng cache tạm riêng cho mỗi run để latency không phụ thuộc cache cũ.
+- Tín hiệu để chọn ngưỡng lấy bằng đúng đường chạy của pipeline (viết lại, chuẩn hóa, truy hồi). Câu bị chặn trước truy hồi (thông tin cá nhân) không đi qua cổng nên không tham gia chọn ngưỡng. Câu không truy hồi tính Recall@budget = 0.
+- v1 được truyền tường minh với mọi cờ v2 tắt, không phụ thuộc `configs/v2.yaml`.
 
 ## 5. Test2 và kiểm không thoái lui
 
 - Kiểm trước khi chạy: sha `TEST2_FROZEN.md`, `FROZEN.md` = `docs/frozen/FROZEN_2026-11-29d.md`, tài liệu này đã commit.
-- Trên test2 chạy **đúng 2 hệ thống**: v1 và v2 đã chọn. Cùng bộ chỉ số, tách theo `nhom` và `source_tag`; bootstrap 95% (1000 lần, seed 42) cho accuracy và hiệu ghép cặp v2 − v1.
+- Trên test2 chạy **đúng 2 hệ thống**: v1 và v2 đã chọn. Cùng bộ chỉ số, tách theo `nhom` (không tách theo `source_tag`: nhóm [Người viết] trùng hoàn toàn với `khong_dau`); bootstrap 95% (1000 lần, seed 42) cho accuracy và hiệu ghép cặp v2 − v1.
+- v1 và v2 chạy trong cùng một lần bằng một runner, khóa `TEST2_RUN_LOCK` lấy một lần cho cả hai.
 - Chạy thêm v2 trên test cũ (120 câu), ghi rõ **post-hoc**, chỉ để kiểm không thoái lui.
 - Chỉ chạy một lần; không chạy lại vì kết quả (chỉ chạy lại khi lỗi hạ tầng, ghi lý do vào khóa).
 

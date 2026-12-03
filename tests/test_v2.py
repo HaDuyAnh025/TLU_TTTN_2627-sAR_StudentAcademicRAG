@@ -266,3 +266,52 @@ def test_cache_ttl_and_threads(tmp_path):
     assert c.get("k5") is None
     c.put("moi", {})
     assert c.db.execute("SELECT COUNT(*) FROM answers").fetchone()[0] == 1
+
+
+# ------------------------------------------------------------------ chọn v2 (mục 2)
+def _m(correct, rc, cost=0.01, lat=1.0):
+    return {"n": 63, "n_correct": correct, "refuse_correct_n": rc, "cost_usd": cost, "latency_p50": lat}
+
+
+def test_selection_rule_constraints_then_accuracy_then_cost():
+    from rag.generation import v2_eval as V2
+    base = _m(50, 16)
+    cells = {"b0_g0": _m(50, 16), "b1_g0": _m(53, 15), "b1_g1": _m(56, 14), "b2_g0": _m(55, 16), "b2_g2": _m(53, 16, cost=0.005)}
+    recall = {"b0_g0": 0.76, "b1_g0": 0.745, "b1_g1": 0.76, "b2_g0": 0.73, "b2_g2": 0.76}
+    s = V2.select(cells, base, recall, 0.76)
+    assert set(s["rejected"]) == {"b1_g1", "b2_g0"}                      # refuse_correct giảm 2 câu; recall giảm > 0,02
+    assert s["winner"] == "b2_g2" and "chi phí" in s["reason"]           # hòa 53 câu với b1_g0: chi phí thấp hơn
+    none = V2.select({"b1_g1": _m(60, 10)}, base, {"b1_g1": 0.76}, 0.76)
+    assert none["winner"] == "b0_g0" and not none["eligible"]
+
+
+def test_pick_thresholds_keeps_95_percent_of_answers():
+    from rag.generation import v2_eval as V2
+    sig = [{"expected": "answer", "dense": 0.5 + i / 100, "bm25": 30.0 + i, "n_terms": 10} for i in range(20)]
+    sig += [{"expected": "refuse", "dense": d, "bm25": b, "n_terms": 10} for d, b in ((0.2, 5.0), (0.3, 10.0), (0.49, 40.0), (0.65, 20.0))]
+    t = V2.pick_thresholds(sig)
+    th, tb = t["g1"]["min_dense_cosine"], t["g2"]["min_bm25_per_term"]
+    assert sum(s["dense"] < th for s in sig[:20]) <= 1 and sum(s["dense"] < th for s in sig[20:]) == 3
+    assert sum(s["bm25"] / 10 < tb for s in sig[:20]) <= 1 and sum(s["bm25"] / 10 < tb for s in sig[20:]) == 3
+    p = mk({**V2.v2_config("b1", "g2", {"b1": t}, rewrite=False)})
+    assert p.gate_thresholds()["min_bm25_per_term"] == tb
+
+
+def test_memo_reuses_identical_calls_and_keeps_timing():
+    from rag.generation import v2_eval as V2
+    llm, clock = FakeLLM(), V2.Clock()
+    memo = V2.MemoLLM(llm, clock)
+    a = memo.chat([{"role": "user", "content": "x"}], "p")
+    b = memo.chat([{"role": "user", "content": "x"}], "p")
+    memo.chat([{"role": "user", "content": "y"}], "p")
+    assert a is b and len(llm.calls) == 2 and len(memo.spent) == 2 and clock.saved == pytest.approx(a.seconds)
+    emb = V2.MemoEmbedder(SimpleNamespace(embed=lambda t: [len(t)]), clock)
+    assert emb.embed("ab") == emb.embed("ab") == [2]
+
+
+def test_paired_diff():
+    from rag.generation import v2_eval as V2
+    a = [{"id": str(i), "expected": "answer", "actual": "answer" if i < 5 else "refuse"} for i in range(10)]
+    b = [{"id": str(i), "expected": "answer", "actual": "answer"} for i in range(10)]
+    mean, lo, hi = V2.paired_diff(a, b)
+    assert mean == 0.5 and 0 < lo <= mean <= hi <= 1
