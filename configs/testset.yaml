@@ -57,6 +57,8 @@ human_questions: 20           # phần D
 
 paths:
   questions: data/eval/questions.jsonl
+  test2: data/eval/test2.jsonl           # bộ câu riêng thứ hai: duyệt riêng, KHÔNG trộn vào dev/test, không thuộc DEV_FROZEN/TESTSET_FROZEN
+  test2_log: data/eval/test2_review_log.jsonl
   gen_dir: data/eval/testset_gen         # kế hoạch, log gọi API, usage
   review_log: data/eval/questions_review_log.jsonl
   results: data/eval/results

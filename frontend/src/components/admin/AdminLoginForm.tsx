@@ -9,6 +9,7 @@ import { BrandLogo } from "@/components/ui/BrandLogo";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { isInvalidCredentials, login } from "@/services/admin.service";
+import { errorMessage } from "@/services/api";
 
 export function AdminLoginForm() {
   const router = useRouter();
@@ -40,7 +41,7 @@ export function AdminLoginForm() {
       setFormError(
         isInvalidCredentials(error)
           ? "Tên đăng nhập hoặc mật khẩu không đúng. Vui lòng kiểm tra lại."
-          : "Không đăng nhập được do mất kết nối tới máy chủ. Vui lòng thử lại.",
+          : errorMessage(error, "Không đăng nhập được do mất kết nối tới máy chủ. Vui lòng thử lại."),
       );
     }
   }

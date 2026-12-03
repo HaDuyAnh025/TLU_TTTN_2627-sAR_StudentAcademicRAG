@@ -1321,7 +1321,7 @@ export async function mockExportFeedbackCsv(): Promise<string> {
       f.created_at,
       f.handled ? "Có" : "Không",
       f.in_test_set ? "Có" : "Không",
-      f.chunks.map((c) => `${c.doc_title} / ${c.chunk_id} / trang ${c.page} / rerank ${c.rerank_score}`).join("; "),
+      f.chunks.map((c) => `${c.doc_title} / ${c.chunk_id} / trang ${c.page}`).join("; "),
     ]
       .map(csvCell)
       .join(","),

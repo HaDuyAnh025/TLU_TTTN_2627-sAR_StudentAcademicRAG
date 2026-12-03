@@ -21,7 +21,8 @@ import { useToast } from "@/components/ui/Toast";
 import { FEEDBACK_REASON_LABELS } from "@/lib/constants";
 import { AnswerContent } from "@/lib/markdown";
 import { getOrCreateSessionId } from "@/lib/storage";
-import type { AnswerMessage, MessageFeedback } from "@/lib/types";
+import type { AnswerMessage, ClarifyOption, MessageFeedback } from "@/lib/types";
+import { errorMessage } from "@/services/api";
 import { regenerate, sendFeedback } from "@/services/chat.service";
 
 export interface AnswerCardProps {
@@ -31,13 +32,22 @@ export interface AnswerCardProps {
   onSelectCitation: (messageId: string, n: number) => void;
   /** Thay thế tin nhắn (sau khi đổi đánh giá hoặc tạo lại). */
   onReplaceMessage: (oldId: string, next: AnswerMessage) => void;
+  /** Chọn khóa khi status = "need_khoa": gửi lại câu hỏi theo khóa đó. */
+  onClarify: (question: string, option: ClarifyOption) => void;
+  /** Đang có câu hỏi chạy: khóa các nút chọn khóa. */
+  busy: boolean;
 }
+
+const PERSONAL_INFO_ANSWER =
+  "Mình không tra cứu được thông tin cá nhân, bạn liên hệ phòng Đào tạo hoặc tra cứu trên cổng sinh viên.";
 
 export function AnswerCard({
   message,
   selectedN,
   onSelectCitation,
   onReplaceMessage,
+  onClarify,
+  busy,
 }: AnswerCardProps) {
   const toast = useToast();
   const [wrongFormOpen, setWrongFormOpen] = useState(false);
@@ -71,8 +81,11 @@ export function AnswerCard({
           "Cảm ơn bạn! Phản hồi sẽ được dùng để cải thiện câu trả lời.",
         );
       }
-    } catch {
-      toast.error("Không gửi được phản hồi", "Mất kết nối tới máy chủ. Vui lòng thử lại.");
+    } catch (error) {
+      toast.error(
+        "Không gửi được phản hồi",
+        errorMessage(error, "Mất kết nối tới máy chủ. Vui lòng thử lại."),
+      );
     } finally {
       setSendingVote(null);
     }
@@ -94,9 +107,12 @@ export function AnswerCard({
       const fresh = await regenerate(message.message_id, getOrCreateSessionId());
       onReplaceMessage(message.message_id, fresh);
       toast.success("Đã tạo lại câu trả lời", "Nội dung mới đã thay thế câu trả lời trước.");
-    } catch {
+    } catch (error) {
       setRegenerating(false);
-      toast.error("Không tạo lại được", "Mất kết nối tới máy chủ. Vui lòng thử lại.");
+      toast.error(
+        "Không tạo lại được",
+        errorMessage(error, "Mất kết nối tới máy chủ. Vui lòng thử lại."),
+      );
     }
     // Khi thành công, thẻ được thay bằng tin nhắn mới nên không cần tắt cờ.
   }
@@ -107,7 +123,40 @@ export function AnswerCard({
         <Badge tone="processing" icon={<Search size={12} aria-hidden="true" />}>
           Không tìm thấy nguồn phù hợp
         </Badge>
-        <p className="mt-3 text-body-lg text-text-primary">{message.answer}</p>
+        <p className="mt-3 whitespace-pre-line text-body-lg text-text-primary">
+          {message.reason === "personal_info" ? PERSONAL_INFO_ANSWER : message.answer}
+        </p>
+      </article>
+    );
+  }
+
+  if (message.status === "need_khoa") {
+    return (
+      <article className="rounded-xl border border-border-default bg-bg-surface p-6">
+        <header className="flex items-center gap-3">
+          <span className="flex size-8 items-center justify-center rounded-sm bg-info-bg text-brand-navy">
+            <BookOpen size={18} aria-hidden="true" />
+          </span>
+          <p className="text-body font-semibold text-text-primary">Trợ lý Học vụ</p>
+        </header>
+        <p className="mt-4 text-body-lg text-text-primary">
+          {message.clarify?.prompt ?? message.answer}
+        </p>
+        {message.clarify?.options.length ? (
+          <div role="group" aria-label="Chọn khóa" className="mt-4 flex flex-wrap gap-3">
+            {message.clarify.options.map((option) => (
+              <Button
+                key={option.value}
+                variant="secondary"
+                size="sm"
+                disabled={busy}
+                onClick={() => onClarify(message.question, option)}
+              >
+                {option.label}
+              </Button>
+            ))}
+          </div>
+        ) : null}
       </article>
     );
   }
@@ -148,7 +197,7 @@ export function AnswerCard({
             <div className="mt-3 grid grid-cols-[repeat(auto-fill,minmax(200px,1fr))] gap-3">
               {message.citations.map((c) => (
                 <SourceCard
-                  key={c.chunk_id}
+                  key={c.n}
                   citation={c}
                   selected={selectedN === c.n}
                   onSelect={(n) => onSelectCitation(message.message_id, n)}

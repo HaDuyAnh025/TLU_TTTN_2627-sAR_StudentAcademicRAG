@@ -11,6 +11,7 @@ import { useToast } from "@/components/ui/Toast";
 import { FEEDBACK_REASON_LABELS } from "@/lib/constants";
 import { formatFeedbackTime } from "@/lib/date-groups";
 import type { AdminFeedbackItem, FeedbackStats, FeedbackTab } from "@/lib/types";
+import { errorMessage } from "@/services/api";
 import {
   exportFeedbackCsv,
   listFeedback,
@@ -52,16 +53,24 @@ export function FeedbackManager() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [saving, setSaving] = useState<"handled" | "test" | null>(null);
   const [exporting, setExporting] = useState(false);
+  const [loadError, setLoadError] = useState<string | undefined>();
 
   useEffect(() => {
     let cancelled = false;
     function load() {
-      listFeedback(tab).then((res) => {
-        if (cancelled) return;
-        setItems(res.items);
-        setStats(res.stats);
-        setLoaded(true);
-      });
+      listFeedback(tab)
+        .then((res) => {
+          if (cancelled) return;
+          setItems(res.items);
+          setStats(res.stats);
+          setLoadError(undefined);
+          setLoaded(true);
+        })
+        .catch((error) => {
+          if (cancelled) return;
+          setLoadError(errorMessage(error, "Không tải được danh sách phản hồi."));
+          setLoaded(true);
+        });
     }
     load();
     const unsubscribe = subscribeAdminData(load);
@@ -83,8 +92,8 @@ export function FeedbackManager() {
       } else {
         toast.success("Đã đánh dấu đã xử lý", "Phản hồi này không còn trong mục Chưa xử lý.");
       }
-    } catch {
-      toast.error("Không lưu được thay đổi", "Vui lòng thử lại.");
+    } catch (error) {
+      toast.error("Không lưu được thay đổi", errorMessage(error, "Vui lòng thử lại."));
     } finally {
       setSaving(null);
     }
@@ -102,8 +111,8 @@ export function FeedbackManager() {
           "Câu hỏi sẽ được dùng khi đánh giá hệ thống (Chương 5).",
         );
       }
-    } catch {
-      toast.error("Không lưu được thay đổi", "Vui lòng thử lại.");
+    } catch (error) {
+      toast.error("Không lưu được thay đổi", errorMessage(error, "Vui lòng thử lại."));
     } finally {
       setSaving(null);
     }
@@ -112,8 +121,7 @@ export function FeedbackManager() {
   async function handleExport() {
     setExporting(true);
     try {
-      const csv = await exportFeedbackCsv();
-      const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+      const url = URL.createObjectURL(await exportFeedbackCsv());
       const link = document.createElement("a");
       link.href = url;
       link.download = "phan-hoi.csv";
@@ -122,8 +130,8 @@ export function FeedbackManager() {
       link.remove();
       URL.revokeObjectURL(url);
       toast.success("Đã xuất CSV", `Đã tải phan-hoi.csv (${stats.total} phản hồi).`);
-    } catch {
-      toast.error("Không xuất được CSV", "Vui lòng thử lại.");
+    } catch (error) {
+      toast.error("Không xuất được CSV", errorMessage(error, "Vui lòng thử lại."));
     } finally {
       setExporting(false);
     }
@@ -173,6 +181,12 @@ export function FeedbackManager() {
           </button>
         ))}
       </div>
+
+      {loadError ? (
+        <p role="alert" className="rounded-lg border border-error-border bg-error-bg px-4 py-3 text-body-sm text-error-text">
+          {loadError}
+        </p>
+      ) : null}
 
       {!loaded ? (
         <p role="status" className="text-body-sm text-text-muted">
@@ -278,8 +292,7 @@ export function FeedbackManager() {
                           {chunk.doc_title}
                         </span>
                         <span className="block text-caption-sm text-text-muted">
-                          <span className="font-mono">{chunk.chunk_id}</span> · Trang {chunk.page} ·
-                          rerank {chunk.rerank_score.toFixed(2)}
+                          <span className="break-all font-mono">{chunk.chunk_id}</span> · Trang {chunk.page}
                         </span>
                       </span>
                       <ChevronRight size={16} aria-hidden="true" className="shrink-0 text-text-muted" />

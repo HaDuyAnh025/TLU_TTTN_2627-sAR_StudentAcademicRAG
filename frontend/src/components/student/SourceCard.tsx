@@ -1,5 +1,6 @@
 import clsx from "clsx";
 import { FileText, Globe } from "lucide-react";
+import { locSegments } from "@/lib/citation";
 import type { Citation } from "@/lib/types";
 
 export function citationMeta(citation: Citation): string {
@@ -11,7 +12,9 @@ export function citationMeta(citation: Citation): string {
       return citation.url;
     }
   }
-  const loc = citation.loc?.split("›").pop()?.trim();
+  const segments = locSegments(citation.loc);
+  // Ưu tiên "Điều …" cho gọn; không có thì lấy đoạn cuối.
+  const loc = segments.find((s) => /^Điều\s/.test(s))?.split(". ").slice(0, 1).join("") ?? segments.at(-1);
   const page = citation.page !== undefined ? `Trang ${citation.page}` : undefined;
   return [loc, page].filter(Boolean).join(" · ") || "Tài liệu PDF";
 }

@@ -92,12 +92,7 @@ export function getOrCreateSessionId(): string {
   const existing = getStorageItem(SESSION_ID_KEY);
   if (existing) return existing;
 
-  const generated =
-    typeof window.crypto !== "undefined" &&
-    typeof window.crypto.randomUUID === "function"
-      ? window.crypto.randomUUID()
-      : `sess_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
-
+  const generated = createUuid();
   setStorageItem(SESSION_ID_KEY, generated);
   return generated;
 }
@@ -112,4 +107,37 @@ export function setAdminToken(token: string): void {
 
 export function clearAdminToken(): void {
   removeStorageItem(ADMIN_TOKEN_KEY);
+}
+
+/** UUID v4; randomUUID chỉ có ở ngữ cảnh an toàn (https/localhost) nên có đường dự phòng. */
+export function createUuid(): string {
+  if (typeof window.crypto.randomUUID === "function") return window.crypto.randomUUID();
+  const bytes = window.crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+// Khóa (K37, K38…) đang áp dụng cho từng hội thoại. API không trả lại user_ctx nên frontend tự nhớ.
+const KHOA_PREFIX = "sar_khoa_";
+
+export function getKhoa(conversationId: string): number | null {
+  const value = Number(getStorageItem(`${KHOA_PREFIX}${conversationId}`));
+  return Number.isInteger(value) && value > 0 ? value : null;
+}
+
+export function setKhoa(conversationId: string, khoa: number): void {
+  setStorageItem(`${KHOA_PREFIX}${conversationId}`, String(khoa));
+}
+
+export function clearKhoa(conversationId: string): void {
+  removeStorageItem(`${KHOA_PREFIX}${conversationId}`);
+}
+
+export function clearAllKhoa(): void {
+  if (!isBrowser()) return;
+  Object.keys(window.localStorage)
+    .filter((key) => key.startsWith(KHOA_PREFIX))
+    .forEach((key) => window.localStorage.removeItem(key));
 }

@@ -4,14 +4,25 @@ import { AlertCircle, CornerDownRight, Loader2 } from "lucide-react";
 import { AnswerCard } from "@/components/student/AnswerCard";
 import { Button } from "@/components/ui/Button";
 import { AnswerContent } from "@/lib/markdown";
-import type { AnswerMessage } from "@/lib/types";
+import type { AnswerMessage, ChatPhase, ClarifyOption } from "@/lib/types";
 
 export interface PendingQuestion {
   question: string;
   status: "loading" | "streaming" | "error";
   /** Chữ đã hiện dần của câu trả lời đang soạn. */
   streamText: string;
+  phase?: ChatPhase;
+  errorText?: string;
+  /** Khóa đã gửi kèm (để "Thử lại" gửi đúng như cũ). */
+  khoa?: number;
 }
+
+const PHASE_LABELS: Record<ChatPhase, string> = {
+  retrieving: "Đang tìm trong tài liệu của trường…",
+  deciding: "Đang kiểm tra mức độ liên quan…",
+  generating: "Đang soạn câu trả lời…",
+  checking: "Đang đối chiếu trích dẫn…",
+};
 
 export interface Selection {
   messageId: string;
@@ -26,6 +37,7 @@ export interface ChatThreadProps {
   onReplaceMessage: (oldId: string, next: AnswerMessage) => void;
   onRelatedClick: (question: string) => void;
   onRetry: () => void;
+  onClarify: (question: string, option: ClarifyOption) => void;
 }
 
 function UserBubble({ text }: { text: string }) {
@@ -45,7 +57,7 @@ function PendingAnswer({ pending, onRetry }: { pending: PendingQuestion; onRetry
       >
         <AlertCircle size={20} aria-hidden="true" className="shrink-0 text-error" />
         <p className="min-w-0 flex-1 text-body-sm text-text-primary">
-          Không gửi được câu hỏi do mất kết nối tới máy chủ.
+          {pending.errorText ?? "Không gửi được câu hỏi do mất kết nối tới máy chủ."}
         </p>
         <Button size="sm" onClick={onRetry}>
           Thử lại
@@ -63,7 +75,9 @@ function PendingAnswer({ pending, onRetry }: { pending: PendingQuestion; onRetry
         <Loader2 size={16} className="animate-spin" aria-hidden="true" />
         {pending.status === "streaming"
           ? "Đang soạn câu trả lời…"
-          : "Đang tìm trong tài liệu của trường và soạn câu trả lời…"}
+          : pending.phase
+            ? PHASE_LABELS[pending.phase]
+            : "Đang tìm trong tài liệu của trường và soạn câu trả lời…"}
       </p>
       {pending.streamText ? (
         <div className="mt-4">
@@ -88,6 +102,7 @@ export function ChatThread({
   onReplaceMessage,
   onRelatedClick,
   onRetry,
+  onClarify,
 }: ChatThreadProps) {
   return (
     <div className="flex flex-col gap-6">
@@ -99,6 +114,8 @@ export function ChatThread({
             selectedN={selection?.messageId === message.message_id ? selection.n : null}
             onSelectCitation={onSelectCitation}
             onReplaceMessage={onReplaceMessage}
+            onClarify={onClarify}
+            busy={pending !== null && pending.status !== "error"}
           />
           {message.related_questions && message.related_questions.length > 0 ? (
             <section aria-label="Câu hỏi liên quan">

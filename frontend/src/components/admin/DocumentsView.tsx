@@ -11,8 +11,11 @@ import { StatCard } from "@/components/ui/StatCard";
 import { useToast } from "@/components/ui/Toast";
 import { DOC_CATEGORIES } from "@/lib/constants";
 import type { DocCategory, DocumentRow, DocumentStats, DocumentStatus } from "@/lib/types";
+import { USE_MOCK, errorMessage } from "@/services/api";
 import {
   deleteDocument,
+  isFrozenIndex,
+  isQueuedUpload,
   listDocuments,
   reindexDocument,
   subscribeAdminData,
@@ -40,23 +43,33 @@ export function DocumentsView() {
   const [reindexTarget, setReindexTarget] = useState<DocumentRow | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<DocumentRow | null>(null);
   const [busy, setBusy] = useState(false);
+  const [loadError, setLoadError] = useState<string | undefined>();
 
   // Tải danh sách theo bộ lọc và cập nhật trực tiếp khi dữ liệu admin thay đổi (tiến trình 4 bước).
   useEffect(() => {
     let cancelled = false;
     function load() {
-      listDocuments({ q, category, status }).then((res) => {
-        if (cancelled) return;
-        setItems(res.items);
-        setStats(res.stats);
-        setTotal(res.total);
-        setLoaded(true);
-      });
+      listDocuments({ q, category, status })
+        .then((res) => {
+          if (cancelled) return;
+          setItems(res.items);
+          setStats(res.stats);
+          setTotal(res.total);
+          setLoadError(undefined);
+          setLoaded(true);
+        })
+        .catch((error) => {
+          if (cancelled) return;
+          setLoadError(errorMessage(error, "Không tải được danh sách tài liệu."));
+          setLoaded(true);
+        });
     }
-    load();
+    // Chờ ngắn sau lần gõ cuối để không gọi API theo từng phím.
+    const timer = setTimeout(load, 250);
     const unsubscribe = subscribeAdminData(load);
     return () => {
       cancelled = true;
+      clearTimeout(timer);
       unsubscribe();
     };
   }, [q, category, status]);
@@ -76,8 +89,13 @@ export function DocumentsView() {
       await reindexDocument(reindexTarget.doc_id);
       toast.info("Đã bắt đầu re-index", `“${reindexTarget.title}” đang được xử lý lại.`);
       setReindexTarget(null);
-    } catch {
-      toast.error("Không re-index được", "Vui lòng thử lại sau.");
+    } catch (error) {
+      if (isFrozenIndex(error)) {
+        toast.info("Kho đang đóng băng", error.message);
+        setReindexTarget(null);
+      } else {
+        toast.error("Không re-index được", errorMessage(error, "Vui lòng thử lại sau."));
+      }
     } finally {
       setBusy(false);
     }
@@ -88,13 +106,22 @@ export function DocumentsView() {
     setBusy(true);
     try {
       const res = await deleteDocument(deleteTarget.doc_id);
-      toast.success(
-        "Đã xóa tài liệu",
-        `“${deleteTarget.title}” và ${res.deleted_chunks.toLocaleString("vi-VN")} chunk đã được gỡ khỏi Qdrant.`,
-      );
+      if (isQueuedUpload(deleteTarget)) {
+        toast.success("Đã xóa khỏi hàng chờ", `“${deleteTarget.title}” sẽ không được xử lý.`);
+      } else {
+        toast.success(
+          "Đã xóa tài liệu",
+          `“${deleteTarget.title}” và ${res.deleted_chunks.toLocaleString("vi-VN")} chunk đã được gỡ khỏi Qdrant.`,
+        );
+      }
       setDeleteTarget(null);
-    } catch {
-      toast.error("Không xóa được tài liệu", "Vui lòng thử lại sau.");
+    } catch (error) {
+      if (isFrozenIndex(error)) {
+        toast.info("Kho đang đóng băng", error.message);
+        setDeleteTarget(null);
+      } else {
+        toast.error("Không xóa được tài liệu", errorMessage(error, "Vui lòng thử lại sau."));
+      }
     } finally {
       setBusy(false);
     }
@@ -122,7 +149,11 @@ export function DocumentsView() {
       <section aria-label="Số liệu tài liệu" className="grid grid-cols-2 gap-4 lg:grid-cols-4">
         <StatCard label="Tài liệu đã index" value={stats.indexed_count} />
         <StatCard label="Tổng số chunk trong Qdrant" value={stats.total_chunks} />
-        <StatCard label="Đang xử lý" value={stats.processing_count} tone="navy" />
+        <StatCard
+          label={USE_MOCK ? "Đang xử lý" : "Chờ xử lý"}
+          value={stats.processing_count}
+          tone="navy"
+        />
         <StatCard label="Lỗi xử lý" value={stats.error_count} tone="error" />
       </section>
 
@@ -168,11 +199,17 @@ export function DocumentsView() {
           >
             <option value="">Mọi trạng thái</option>
             <option value="indexed">Đã index</option>
-            <option value="processing">Đang xử lý</option>
+            <option value="processing">{USE_MOCK ? "Đang xử lý" : "Chờ xử lý"}</option>
             <option value="error">Lỗi</option>
           </Select>
         </div>
       </div>
+
+      {loadError ? (
+        <p role="alert" className="rounded-lg border border-error-border bg-error-bg px-4 py-3 text-body-sm text-error-text">
+          {loadError}
+        </p>
+      ) : null}
 
       {!loaded ? (
         <p role="status" className="text-body-sm text-text-muted">
@@ -204,15 +241,19 @@ export function DocumentsView() {
       <Dialog
         open={reindexTarget !== null}
         onOpenChange={(open) => !open && setReindexTarget(null)}
-        title={`Re-index “${reindexTarget?.title ?? ""}”?`}
-        description="Hệ thống sẽ đọc lại file gốc và tạo lại các chunk. Chunk cũ được thay bằng chunk mới sau khi xử lý xong."
+        title={`${USE_MOCK ? "Re-index" : "Yêu cầu re-index"} “${reindexTarget?.title ?? ""}”?`}
+        description={
+          USE_MOCK
+            ? "Hệ thống sẽ đọc lại file gốc và tạo lại các chunk. Chunk cũ được thay bằng chunk mới sau khi xử lý xong."
+            : "Kho tài liệu đang đóng băng cho đánh giá, thay đổi được thực hiện qua pipeline offline. Máy chủ có thể từ chối yêu cầu này; khi đó không có gì bị thay đổi."
+        }
         footer={
           <>
             <Button variant="secondary" disabled={busy} onClick={() => setReindexTarget(null)}>
               Hủy
             </Button>
             <Button loading={busy} onClick={confirmReindex}>
-              Re-index
+              {USE_MOCK ? "Re-index" : "Gửi yêu cầu"}
             </Button>
           </>
         }
@@ -221,15 +262,33 @@ export function DocumentsView() {
       <Dialog
         open={deleteTarget !== null}
         onOpenChange={(open) => !open && setDeleteTarget(null)}
-        title={`Xóa “${deleteTarget?.title ?? ""}”?`}
-        description={`${(deleteTarget?.chunks ?? 0).toLocaleString("vi-VN")} chunk sẽ bị xóa khỏi Qdrant và trợ lý sẽ không còn dùng tài liệu này để trả lời sinh viên. Không thể hoàn tác.`}
+        title={
+          deleteTarget && isQueuedUpload(deleteTarget)
+            ? `Xóa “${deleteTarget.title}” khỏi hàng chờ?`
+            : `${USE_MOCK ? "Xóa" : "Yêu cầu xóa"} “${deleteTarget?.title ?? ""}”?`
+        }
+        description={
+          deleteTarget && isQueuedUpload(deleteTarget)
+            ? "File đang chờ xử lý sẽ bị xóa khỏi máy chủ. Tài liệu chưa được đưa vào index."
+            : USE_MOCK
+              ? `${(deleteTarget?.chunks ?? 0).toLocaleString("vi-VN")} chunk sẽ bị xóa khỏi Qdrant và trợ lý sẽ không còn dùng tài liệu này để trả lời sinh viên. Không thể hoàn tác.`
+              : "Kho tài liệu đang đóng băng cho đánh giá, thay đổi được thực hiện qua pipeline offline. Máy chủ có thể từ chối yêu cầu này; khi đó không có gì bị thay đổi."
+        }
         footer={
           <>
             <Button variant="secondary" disabled={busy} onClick={() => setDeleteTarget(null)}>
               Hủy
             </Button>
-            <Button variant="danger" loading={busy} onClick={confirmDelete}>
-              Xóa tài liệu
+            <Button
+              variant={USE_MOCK || (deleteTarget && isQueuedUpload(deleteTarget)) ? "danger" : "primary"}
+              loading={busy}
+              onClick={confirmDelete}
+            >
+              {deleteTarget && isQueuedUpload(deleteTarget)
+                ? "Xóa khỏi hàng chờ"
+                : USE_MOCK
+                  ? "Xóa tài liệu"
+                  : "Gửi yêu cầu"}
             </Button>
           </>
         }

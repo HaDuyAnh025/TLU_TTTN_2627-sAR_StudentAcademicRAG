@@ -3,18 +3,23 @@ import type { Citation } from "./types";
 
 type Block =
   | { type: "p"; text: string }
-  | { type: "ol"; items: string[] };
+  | { type: "ol" | "ul"; items: string[] };
 
 function parseBlocks(text: string): Block[] {
   const blocks: Block[] = [];
-  for (const raw of text.split("\n")) {
-    const line = raw.trim();
+  // Mục "Nguồn:" do mô hình ghi ở cuối trùng với các thẻ nguồn bên dưới nên không hiển thị.
+  const body = text.split(/\n\s*Nguồn:\s*(?:\n|$)/)[0];
+  for (const raw of body.split("\n")) {
+    const line = raw.trim().replace(/\*\*/g, "");
     if (!line) continue;
-    const item = /^\d+\.\s+(.*)$/.exec(line);
+    const ordered = /^\d+\.\s+(.*)$/.exec(line);
+    const bullet = /^[-•*]\s+(.*)$/.exec(line);
+    const item = ordered ?? bullet;
     if (item) {
+      const type = ordered ? "ol" : "ul";
       const last = blocks[blocks.length - 1];
-      if (last?.type === "ol") last.items.push(item[1]);
-      else blocks.push({ type: "ol", items: [item[1]] });
+      if (last?.type === type) last.items.push(item[1]);
+      else blocks.push({ type, items: [item[1]] });
     } else {
       blocks.push({ type: "p", text: line });
     }
@@ -65,31 +70,28 @@ export function AnswerContent({ text, citations, selectedN, onSelectCitation }: 
   const blocks = parseBlocks(text);
   return (
     <div className="flex flex-col gap-3 text-body-lg text-text-primary">
-      {blocks.map((block, i) =>
-        block.type === "ol" ? (
-          <ol key={i} className="list-decimal space-y-2 pl-6">
+      {blocks.map((block, i) => {
+        const inline = (value: string) => (
+          <Inline
+            text={value}
+            citations={citations}
+            selectedN={selectedN}
+            onSelect={onSelectCitation}
+          />
+        );
+        if (block.type === "p") return <p key={i}>{inline(block.text)}</p>;
+        const List = block.type;
+        return (
+          <List
+            key={i}
+            className={`space-y-2 pl-6 ${List === "ol" ? "list-decimal" : "list-disc"}`}
+          >
             {block.items.map((item, j) => (
-              <li key={j}>
-                <Inline
-                  text={item}
-                  citations={citations}
-                  selectedN={selectedN}
-                  onSelect={onSelectCitation}
-                />
-              </li>
+              <li key={j}>{inline(item)}</li>
             ))}
-          </ol>
-        ) : (
-          <p key={i}>
-            <Inline
-              text={block.text}
-              citations={citations}
-              selectedN={selectedN}
-              onSelect={onSelectCitation}
-            />
-          </p>
-        ),
-      )}
+          </List>
+        );
+      })}
     </div>
   );
 }

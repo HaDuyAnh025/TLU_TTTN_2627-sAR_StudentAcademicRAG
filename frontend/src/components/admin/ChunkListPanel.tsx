@@ -170,7 +170,7 @@ export function ChunkListPanel({ docId, refreshKey }: ChunkListPanelProps) {
                 className="rounded-lg border border-border-default bg-bg-surface p-4"
               >
                 <header className="flex flex-wrap items-center gap-x-2 gap-y-1 text-caption text-text-muted">
-                  <span className="font-mono text-body-sm font-bold text-text-primary">
+                  <span className="break-all font-mono text-body-sm font-bold text-text-primary">
                     {chunk.chunk_id}
                   </span>
                   <span>· Trang {chunk.page}</span>

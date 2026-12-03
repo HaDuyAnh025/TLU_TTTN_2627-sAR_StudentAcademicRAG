@@ -7,10 +7,24 @@ import { Button } from "@/components/ui/Button";
 import { INDEX_STEP_SHORT_LABELS, getDocCategoryLabel } from "@/lib/constants";
 import { formatUpdatedAt } from "@/lib/date-groups";
 import type { DocumentRow } from "@/lib/types";
+import { USE_MOCK } from "@/services/api";
+import { isQueuedUpload } from "@/services/admin.service";
 
 const TH = "px-4 py-3 text-left text-overline uppercase text-text-label";
 
 function StatusCell({ doc }: { doc: DocumentRow }) {
+  if (isQueuedUpload(doc)) {
+    return (
+      <div className="flex max-w-[260px] flex-col items-start gap-1">
+        <Badge tone="processing" icon={false}>
+          Chờ xử lý
+        </Badge>
+        {doc.error_message ? (
+          <span className="text-caption-sm text-text-tertiary">{doc.error_message}</span>
+        ) : null}
+      </div>
+    );
+  }
   if (doc.status === "processing") {
     return (
       <div className="flex flex-col items-start gap-1">
@@ -58,7 +72,9 @@ export function DocumentsTable({ items, onReindex, onDelete }: DocumentsTablePro
         </thead>
         <tbody>
           {items.map((doc) => {
-            const busy = doc.status === "processing";
+            const queued = isQueuedUpload(doc);
+            const busy = doc.status === "processing" && !queued;
+            const verb = USE_MOCK ? "" : "Yêu cầu ";
             return (
               <tr key={doc.doc_id} className="border-b border-border-divider last:border-b-0">
                 <td className="max-w-[340px] px-4 py-4 align-middle">
@@ -91,9 +107,9 @@ export function DocumentsTable({ items, onReindex, onDelete }: DocumentsTablePro
                       variant="ghost"
                       size="sm"
                       iconOnly
-                      disabled={busy}
-                      aria-label={`Re-index “${doc.title}”`}
-                      title={busy ? "Đang xử lý, chưa thể re-index" : "Re-index"}
+                      disabled={busy || queued}
+                      aria-label={`${verb}Re-index “${doc.title}”`}
+                      title={busy || queued ? "Đang chờ xử lý, chưa thể re-index" : `${verb}Re-index`}
                       onClick={() => onReindex(doc)}
                     >
                       <RefreshCw size={18} aria-hidden="true" className="text-text-secondary" />
@@ -103,8 +119,8 @@ export function DocumentsTable({ items, onReindex, onDelete }: DocumentsTablePro
                       size="sm"
                       iconOnly
                       disabled={busy}
-                      aria-label={`Xóa “${doc.title}”`}
-                      title={busy ? "Đang xử lý, chưa thể xóa" : "Xóa"}
+                      aria-label={`${queued ? "" : verb}Xóa “${doc.title}”`}
+                      title={busy ? "Đang xử lý, chưa thể xóa" : queued ? "Xóa khỏi hàng chờ" : `${verb}Xóa`}
                       onClick={() => onDelete(doc)}
                     >
                       <Trash2 size={18} aria-hidden="true" className="text-error" />

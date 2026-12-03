@@ -29,13 +29,35 @@ export interface MessageFeedback {
   note?: string;
 }
 
+export interface ClarifyOption {
+  label: string;
+  khoa_tu: number | null;
+  khoa_den: number | null;
+  /** Khóa đại diện đưa vào user_ctx.khoa. */
+  value: number;
+}
+
+export interface UserCtx {
+  khoa?: number;
+  bac_dao_tao?: string;
+}
+
+/** Giai đoạn backend đang chạy khi trả lời (sự kiện SSE "status"). */
+export type ChatPhase = "retrieving" | "deciding" | "generating" | "checking";
+
 export interface AnswerMessage {
   message_id: string;
   conversation_id: string;
   question: string;
   answer: string;
   citations: Citation[];
-  status: "ok" | "no_source";
+  status: "ok" | "no_source" | "need_khoa";
+  /** Khi status = "no_source". */
+  reason?: "low_score" | "not_in_context" | "personal_info" | "quote_not_in_context";
+  /** Khi status = "need_khoa". */
+  clarify?: { prompt: string; options: ClarifyOption[] };
+  /** Ngữ cảnh người dùng backend đã áp dụng. */
+  user_ctx?: UserCtx | null;
   created_at: string;
   title?: string;
   related_questions?: string[];
@@ -51,6 +73,8 @@ export interface ConversationSummary {
 export interface ConversationDetail {
   conversation_id: string;
   title: string;
+  /** Ngữ cảnh (khóa…) backend đang lưu cho hội thoại. */
+  user_ctx?: UserCtx | null;
   messages: AnswerMessage[];
   /** Chỉ mock: câu hỏi đầu tiên vừa tạo từ màn 1, màn 2 sẽ gửi đi khi mở. */
   pending_question?: string;
@@ -145,6 +169,13 @@ export interface RetrieveTestHit {
   rerank_score: number;
 }
 
+export interface RetrieveTestResponse {
+  items: RetrieveTestHit[];
+  /** (backend thật) "blocked" = câu hỏi này sẽ bị trả "không tìm thấy nguồn". */
+  gate?: "pass" | "blocked";
+  gate_reason?: string | null;
+}
+
 export type FeedbackTab = "all" | "down" | "up" | "unhandled";
 
 export interface FeedbackChunkRef {
@@ -213,6 +244,8 @@ export interface DocumentListResponse {
 
 export interface AddDocumentInput {
   source: "file" | "url";
+  /** File thật để gửi multipart (chế độ thật). */
+  file?: File;
   file_name?: string;
   file_size?: number;
   url?: string;

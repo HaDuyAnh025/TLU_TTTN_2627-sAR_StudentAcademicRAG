@@ -3,7 +3,12 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
-import { getAdminToken, subscribeAdminToken } from "@/services/admin.service";
+import { useToast } from "@/components/ui/Toast";
+import {
+  ADMIN_UNAUTHORIZED_EVENT,
+  getAdminToken,
+  subscribeAdminToken,
+} from "@/services/admin.service";
 
 /**
  * Chặn các trang quản trị khi chưa có token (sar_admin_token) → chuyển về /admin/login.
@@ -11,6 +16,15 @@ import { getAdminToken, subscribeAdminToken } from "@/services/admin.service";
  */
 export function AdminAuthGuard({ children }: { children: ReactNode }) {
   const router = useRouter();
+  const toast = useToast();
+
+  useEffect(() => {
+    function notify() {
+      toast.info("Phiên đăng nhập đã hết hạn", "Vui lòng đăng nhập lại.");
+    }
+    window.addEventListener(ADMIN_UNAUTHORIZED_EVENT, notify);
+    return () => window.removeEventListener(ADMIN_UNAUTHORIZED_EVENT, notify);
+  }, [toast]);
   // undefined = chưa hydrate (server); null = chưa đăng nhập; string = đã đăng nhập.
   const token = useSyncExternalStore(subscribeAdminToken, getAdminToken, () => undefined);
 

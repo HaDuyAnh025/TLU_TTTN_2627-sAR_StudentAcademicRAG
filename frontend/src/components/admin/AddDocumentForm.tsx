@@ -11,6 +11,7 @@ import { useToast } from "@/components/ui/Toast";
 import { DOC_CATEGORIES, INDEX_STEP_LABELS } from "@/lib/constants";
 import { formatBytes } from "@/lib/date-groups";
 import type { DocCategory, IndexStep } from "@/lib/types";
+import { USE_MOCK, errorMessage } from "@/services/api";
 import { addDocument } from "@/services/admin.service";
 
 type Tab = "file" | "url";
@@ -20,9 +21,15 @@ interface PickedFile {
   name: string;
   size: number;
   valid: boolean;
+  file: File;
 }
 
-const ACCEPTED_EXTENSIONS = ["pdf", "png", "jpg", "jpeg"];
+// Backend thật nhận thêm DOCX và giới hạn 25 MB (configs/app.yaml).
+const ACCEPTED_EXTENSIONS = USE_MOCK
+  ? ["pdf", "png", "jpg", "jpeg"]
+  : ["pdf", "docx", "png", "jpg", "jpeg"];
+const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
+const FORMAT_LABEL = USE_MOCK ? "PDF, PNG, JPG" : "PDF, DOCX, PNG, JPG";
 const STEPS: IndexStep[] = [1, 2, 3, 4];
 
 function isAcceptedFile(name: string): boolean {
@@ -83,7 +90,8 @@ export function AddDocumentForm({ onClose }: AddDocumentFormProps) {
       key: `${f.name}-${f.size}-${Date.now()}-${i}`,
       name: f.name,
       size: f.size,
-      valid: isAcceptedFile(f.name),
+      valid: isAcceptedFile(f.name) && (USE_MOCK || f.size <= MAX_UPLOAD_BYTES),
+      file: f,
     }));
     if (picked.length === 0) return;
     const next = [...files, ...picked];
@@ -116,7 +124,7 @@ export function AddDocumentForm({ onClose }: AddDocumentFormProps) {
       if (files.length === 0) {
         next.files = "Chưa chọn file. Hãy chọn ít nhất một file PDF hoặc ảnh.";
       } else if (files.some((f) => !f.valid)) {
-        next.files = "Có file sai định dạng. Hãy xóa file đó hoặc chọn lại (chỉ nhận PDF, PNG, JPG).";
+        next.files = `Có file sai định dạng hoặc quá lớn. Hãy xóa file đó hoặc chọn lại (chỉ nhận ${FORMAT_LABEL}).`;
       }
     } else if (url.trim() === "") {
       next.url = "Vui lòng nhập đường link trang web.";
@@ -147,6 +155,7 @@ export function AddDocumentForm({ onClose }: AddDocumentFormProps) {
         for (const [index, file] of validFiles.entries()) {
           await addDocument({
             source: "file",
+            file: file.file,
             file_name: file.name,
             file_size: file.size,
             title: index === 0 ? title.trim() : titleFromFileName(file.name),
@@ -155,13 +164,18 @@ export function AddDocumentForm({ onClose }: AddDocumentFormProps) {
         }
       }
       toast.success(
-        "Đã nhận tài liệu",
-        "Tài liệu đang được xử lý — theo dõi tiến trình trong bảng bên dưới.",
+        USE_MOCK ? "Đã nhận tài liệu" : "Đã đưa vào hàng chờ",
+        USE_MOCK
+          ? "Tài liệu đang được xử lý — theo dõi tiến trình trong bảng bên dưới."
+          : "Tài liệu ở trạng thái chờ xử lý, chưa được đưa vào index.",
       );
       onClose();
-    } catch {
+    } catch (error) {
       setSubmitting(false);
-      toast.error("Không tải lên được", "Mất kết nối tới máy chủ. Vui lòng thử lại.");
+      toast.error(
+        "Không tải lên được",
+        errorMessage(error, "Mất kết nối tới máy chủ. Vui lòng thử lại."),
+      );
     }
   }
 
@@ -237,13 +251,13 @@ export function AddDocumentForm({ onClose }: AddDocumentFormProps) {
                   </button>
                 </p>
                 <p className="text-caption text-text-muted">
-                  PDF, PNG, JPG · ảnh ngang hoặc dọc đều được
+                  {FORMAT_LABEL} · {USE_MOCK ? "ảnh ngang hoặc dọc đều được" : "tối đa 25 MB mỗi file"}
                 </p>
                 <input
                   ref={inputRef}
                   type="file"
                   multiple
-                  accept=".pdf,.png,.jpg,.jpeg"
+                  accept={ACCEPTED_EXTENSIONS.map((e) => `.${e}`).join(",")}
                   onChange={handleInputChange}
                   tabIndex={-1}
                   aria-label="Chọn file tài liệu"
@@ -268,7 +282,7 @@ export function AddDocumentForm({ onClose }: AddDocumentFormProps) {
                         <span className="text-caption-sm text-text-muted">{formatBytes(f.size)}</span>
                       </span>
                       <Badge tone={f.valid ? "success" : "error"}>
-                        {f.valid ? "Hợp lệ" : "Sai định dạng"}
+                        {f.valid ? "Hợp lệ" : isAcceptedFile(f.name) ? "Quá lớn" : "Sai định dạng"}
                       </Badge>
                       <Button
                         variant="ghost"
@@ -336,6 +350,11 @@ export function AddDocumentForm({ onClose }: AddDocumentFormProps) {
               onChange={(e) => setEffectiveDate(e.target.value)}
             />
           </div>
+          {!USE_MOCK ? (
+            <p className="rounded-md bg-info-bg px-3 py-2 text-body-sm text-brand-navy">
+              Kho đang đóng băng: file chỉ được xếp vào hàng chờ và xử lý sau qua pipeline offline.
+            </p>
+          ) : null}
           <label className="flex cursor-pointer items-start gap-3 text-body-sm text-text-secondary">
             <input
               type="checkbox"
@@ -368,7 +387,7 @@ export function AddDocumentForm({ onClose }: AddDocumentFormProps) {
           Hủy
         </Button>
         <Button loading={submitting} onClick={handleSubmit}>
-          {submitting ? "Đang tải lên…" : "Xử lý & đưa vào index"}
+          {submitting ? "Đang tải lên…" : USE_MOCK ? "Xử lý & đưa vào index" : "Đưa vào hàng chờ"}
         </Button>
       </div>
     </section>
