@@ -1,6 +1,7 @@
 """Bộ chấm cho bộ riêng test2 (dev2 / test2): hành vi + truy hồi, chia theo nhom và source_tag.
 
-- history: truyền cho pipeline nếu Pipeline.answer có tham số `history`; không có thì chỉ đưa câu hỏi (ghi history_passed=False).
+- history: truyền cho pipeline (danh sách câu hỏi trước, cũ -> mới) nếu Pipeline.answer có tham số `history`; không có thì chỉ đưa câu hỏi.
+  history_passed chỉ nói tham số đã được truyền; pipeline có viết lại hay không xem query_rewritten (v2.rewrite tắt thì không).
 - Truy hồi chấm trên LOG của retriever, tức đúng truy vấn pipeline đã dùng (kể cả khi pipeline viết lại câu tiếp nối), không truy hồi lại
   bằng câu gốc. Câu pipeline chặn trước khi truy hồi thì không có log và không chấm truy hồi.
 - Chỉ DÙNG LẠI rag.generation.e2e_eval (judge, number_recall, citation_hit, tổng hợp); không sửa tầng sinh.
@@ -59,10 +60,22 @@ def accepts_history(fn) -> bool:
     return "history" in inspect.signature(fn).parameters
 
 
+def history_texts(q: dict) -> list[str]:
+    """Dạng Pipeline nhận: các câu hỏi trước của người dùng, cũ -> mới."""
+    return [h["content"] for h in q.get("history") or [] if h.get("role") == "user"]
+
+
+def preprocess_flags(cfg: dict) -> dict:
+    """Cờ v2 đổi truy vấn truy hồi (configs/v2.yaml); thiếu = tắt."""
+    v2 = cfg.get("v2") or {}
+    return {"rewrite": bool((v2.get("rewrite") or {}).get("enabled")), "normalize": (v2.get("normalize") or {}).get("mode", "b0"),
+            "gate": (v2.get("gate") or {}).get("mode", "g0")}
+
+
 def call_with_history(fn, q: dict) -> tuple[object, bool]:
     """Gọi fn(câu hỏi, user_ctx) kèm history nếu câu có lượt trước và fn nhận tham số đó. Trả (kết quả, đã truyền history)."""
-    if q.get("history") and accepts_history(fn):
-        return fn(q["question"], q.get("user_ctx"), history=q["history"]), True
+    if history_texts(q) and accepts_history(fn):
+        return fn(q["question"], q.get("user_ctx"), history=history_texts(q)), True
     return fn(q["question"], q.get("user_ctx")), False
 
 
@@ -84,7 +97,7 @@ def retrieval_record(q: dict, log: list[dict], ix, thr: float = 0.5) -> dict:
 
 def judge_question(q: dict) -> str:
     """Câu tiếp nối: giám khảo cần thấy lượt trước mới hiểu câu hỏi."""
-    prev = [h["content"] for h in q.get("history") or [] if h.get("role") == "user"]
+    prev = history_texts(q)
     return f"(Lượt trước: {prev[-1]}) {q['question']}" if prev else q["question"]
 
 
@@ -163,19 +176,22 @@ def summary_md(meta: dict, per_q: dict[str, list[dict]], retr: list[dict]) -> st
          "- Số câu mỗi nhóm nhỏ: đọc kèm n, không suy diễn thống kê."]
     if meta["split"] == "test2":
         L.append("- Kết quả test2 chỉ để báo cáo, KHÔNG dùng để chọn hay chỉnh tham số.")
+    if meta.get("v2"):
+        L.append(f"- Cờ v2: {meta['v2']}")
     L += [f"- {x}" for x in meta.get("notes", [])]
     L += [f"- {x}" for x in confounded(next(iter(per_q.values()), retr))]
     if per_q:
         L += ["", "## 1. Hành vi và chất lượng trả lời", "",
-              "| nhóm | chế độ | n | accuracy | refuse_correct (n) | refuse_wrong (n) | answer bị hỏi lại | judge TB (n) | number_recall | citation_hit |",
-              "|---|---|---|---|---|---|---|---|---|---|"]
+              "| nhóm | chế độ | n | accuracy | accuracy [95% CI] | refuse_correct (n) | refuse_wrong (n) | answer bị hỏi lại | judge TB (n) | number_recall | citation_hit |",
+              "|---|---|---|---|---|---|---|---|---|---|---|"]
         names = [g for g, _ in groups(next(iter(per_q.values())))]
         for name in names:
             for mode, recs in per_q.items():
                 sub = dict(groups(recs))[name]
                 s = E.summarize_mode(sub)
                 c = s["confusion"]
-                L.append(f"| {name} | {mode} | {c['n']} | {f3(c['accuracy'])} | {f3(c['refuse_correct'])} ({c['n_expected_refuse']}) | "
+                ci = E.fmt_ci(E.ci_values(sub)["accuracy"])   # bootstrap 1000 lần, seed 42
+                L.append(f"| {name} | {mode} | {c['n']} | {f3(c['accuracy'])} | {ci} | {f3(c['refuse_correct'])} ({c['n_expected_refuse']}) | "
                          f"{f3(c['refuse_wrong'])} ({c['n_expected_answer']}) | {f3(c['answer_asked_back'])} | {f3(s['judge_mean'])} ({s['judge_n']}) | "
                          f"{f3(s['number_recall'])} | {f3(s['citation_hit'])} |")
         for mode, recs in per_q.items():

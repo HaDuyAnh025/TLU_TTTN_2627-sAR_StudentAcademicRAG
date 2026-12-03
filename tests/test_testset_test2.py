@@ -89,14 +89,14 @@ def test_fingerprint_extra_is_off_by_default():
 IX = RE.ChunkIndex()
 IX.chunks = {"c_goc": {"doc_id": "A", "cs": 0, "ce": 50, "elen": 50, "parent": None, "content": None},
              "c_dung": {"doc_id": "A", "cs": 100, "ce": 200, "elen": 100, "parent": None, "content": None}}
-Q = {"id": "t2_027", "question": "còn khóa 39 thì sao", "history": [{"role": "user", "content": "Khóa 38 bị cảnh báo khi nào?"}], "user_ctx": {},
+Q = {"id": "x_001", "question": "thế còn buổi tối", "history": [{"role": "user", "content": "Thư viện mở cửa mấy giờ?"}], "user_ctx": {},   # câu bịa
      "expected_behavior": "answer", "expected": [{"doc_id": "A", "char_start": 100, "char_end": 200, "quote": "q"}], "answer_ref": "24",
      "nhom": "tiep_noi", "source_tag": "AI viết"}
 
 
 class FakeRetriever:
     def retrieve(self, query, *a, **k):
-        hit = "c_dung" if "cảnh báo" in query else "c_goc"
+        hit = "c_dung" if "thư viện" in query else "c_goc"
         return SimpleNamespace(candidates={"ranked": [{"chunk_id": hit}]}, context={"items": [{"id": hit, "text": "t"}]})
 
 
@@ -107,7 +107,7 @@ class RewritingPipe:
         self.retriever = retriever
 
     def answer(self, query, user_ctx=None, history=None):
-        q = f"{query} (cảnh báo học tập)" if history else query
+        q = f"{query} (thư viện mở cửa)" if history else query
         self.retriever.retrieve(q, "c2", "hybrid", user_ctx)
         return SimpleNamespace(behavior="refuse", reason="low_score", answer="", timings={}, usage={"calls": 0, "input_tokens": 0, "output_tokens": 0}, checks={})
 
@@ -124,7 +124,7 @@ def test_retrieval_is_scored_on_the_query_actually_used(cls, passed, rewritten, 
     assert rr["history_passed"] is passed and rr["query_rewritten"] is rewritten and rr["metrics"]["recall@1"] == recall
     assert (rec["expected"], rec["actual"], rec["nhom"], rec["source_tag"]) == ("answer", "refuse", "tiep_noi", "AI viết")
     md = V.summary_md({"split": "dev2", "run": "r", "n": 1, "sha256": "0" * 64, "history_supported": passed}, {"v5_fuzzy": [rec]}, [rr])
-    assert "nhom=tiep_noi" in md and "source_tag=AI viết" in md and "t2_027" in md
+    assert "nhom=tiep_noi" in md and "source_tag=AI viết" in md and "x_001" in md
 
 
 def test_no_retrieval_log_means_no_retrieval_score():
@@ -144,8 +144,18 @@ def test_real_pipeline_goes_through_recording_retriever():
                                    candidates={"ranked": []}, timings={})
 
     recorder = V.RecordingRetriever(Empty())
-    cfg = {**llm_config(), "metrics_log": None}
+    cfg = {**llm_config(), "metrics_log": None, "v2": {}}   # v2 tắt = v1
     pipe, last = V.build_pipeline(cfg, {"version_decision": "v5_json_quote"}, recorder, llm=object())
     rec, rr = V.evaluate_question(Q, "v5_fuzzy", pipe, last, recorder, IX)
-    assert rec["reason"] == "no_results" and rr["queries"] == [Q["question"]] and rr["history_passed"] is False and last["pl"] is not None
-    assert V.retrieve_only(Q, pipe, recorder, IX)["query_used"] == Q["question"]
+    assert rec["reason"] == "no_results" and rr["queries"] == [Q["question"]] and last["pl"] is not None
+    assert rr["history_passed"] is V.accepts_history(pipe.answer) and rr["query_rewritten"] is False
+    assert V.retrieve_only({**Q, "history": []}, pipe, recorder, IX)["query_used"] == Q["question"]
+
+
+def test_history_is_passed_as_previous_questions():
+    seen = {}
+
+    def answer(query, user_ctx=None, history=None):
+        seen["history"] = history
+
+    assert V.call_with_history(answer, Q)[1] is True and seen["history"] == [Q["history"][0]["content"]]

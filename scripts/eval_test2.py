@@ -29,6 +29,8 @@ from rag.generation.llm import OpenAILLM, llm_config  # noqa: E402
 from rag.pipeline import Pipeline  # noqa: E402
 
 MAX_COST_USD = 1.0
+FROZEN_COPY = ROOT / "docs" / "frozen" / "FROZEN_2026-11-29d.md"   # index theo docs/eval_plan_v2.md mục 5
+PLAN = "docs/eval_plan_v2.md"
 CHUNKS = ROOT / "data" / "processed" / "chunks"
 RUNS = ROOT / "data" / "eval" / "runs"
 LOCK = RUNS / "TEST2_RUN_LOCK.json"
@@ -50,8 +52,12 @@ def gates(split: str) -> tuple[list[dict], dict]:
     ecfg = load_config("embedding")
     check_index_gate(CHUNKS / "FROZEN.md", ROOT / ecfg["usage_log"], CHUNKS, files=["c2_chunks.jsonl"])
     fz_sha = sha256_file(CHUNKS / "FROZEN.md")
-    if not any(sha256_file(p) == fz_sha for p in (ROOT / "docs" / "frozen").glob("FROZEN_*.md")):
-        raise SystemExit("Dừng: FROZEN.md hiện tại chưa được chép vào docs/frozen/")
+    if not FROZEN_COPY.exists() or sha256_file(FROZEN_COPY) != fz_sha:
+        raise SystemExit(f"Dừng: FROZEN.md hiện tại không phải bản {FROZEN_COPY.name}")
+    if split == "test2":
+        tracked = subprocess.run(["git", "ls-files", "--error-unmatch", PLAN], cwd=ROOT, capture_output=True).returncode == 0
+        if not tracked or subprocess.run(["git", "diff", "--quiet", "HEAD", "--", PLAN], cwd=ROOT).returncode != 0:
+            raise SystemExit(f"Dừng: {PLAN} chưa được commit hoặc đang sửa dở")
     fp = S.fingerprint(rows, split)
     qs = sorted((r for r in rows if r["id"] in set(fp["ids"])), key=lambda r: r["id"])
     head = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
@@ -72,6 +78,9 @@ def run(qs: list[dict], meta: dict, modes: list[str], retrieval_only: bool, out:
     base = llm_config()
     if base["retrieval"] != {"config": "c2", "mode": "hybrid"}:
         meta.setdefault("notes", []).append(f"Cấu hình retrieval khác hệ thống chính c2 + hybrid: {base['retrieval']}")
+    meta["v2"] = V.preprocess_flags(base)
+    if retrieval_only and (meta["v2"]["rewrite"] or meta["v2"]["normalize"] != "b0"):
+        raise SystemExit(f"Dừng: viết lại / chuẩn hóa chỉ chạy trong answer(), --retrieval-only sẽ chấm sai truy vấn: {meta['v2']}")
     ix = ChunkIndex.load(CHUNKS / f"{base['retrieval']['config']}_chunks.jsonl")
     llm = None if retrieval_only else OpenAILLM(base)
     judge = None if retrieval_only else E.Judge(llm._get_client, ROOT / "data" / "processed" / "llm_usage.jsonl")
