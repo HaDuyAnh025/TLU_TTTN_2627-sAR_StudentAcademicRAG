@@ -5,7 +5,7 @@
 ## 1. Luồng xử lý tổng quát
 
 ```
-LOAD → CHUNKING → EMBEDDING → RETRIEVAL → CONTEXT → GENERATE
+LOAD -> CHUNKING -> EMBEDDING -> RETRIEVAL -> CONTEXT -> GENERATE
 ```
 
 Chi tiết:
@@ -24,7 +24,7 @@ VECTOR STORE = vectors + metadata
    ▼
 Retrieval
    ▼
-argsort theo điểm tương đồng → trả về:
+argsort theo điểm tương đồng -> trả về:
    1. Đoạn chữ
    2. Tên file nguồn
    3. Điểm tương đồng
@@ -37,7 +37,7 @@ data/       # Tài liệu và dữ liệu sau xử lý
     raw/            # Tài liệu gốc (.txt, .md, .pdf)
     processed/      # Vector store sinh ra tự động
 
-src/        # Code RAG chính, có thể tái dùng
+src/        # Code RAG chính, tái dùng được
     rag/
         config.py
         loader.py

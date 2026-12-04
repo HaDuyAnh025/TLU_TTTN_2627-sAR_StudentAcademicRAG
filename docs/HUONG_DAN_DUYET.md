@@ -10,7 +10,7 @@ Phần của bạn là **phần {PART}**. Mỗi file chỉ thuộc về một ng
 
 Máy của bạn **không cần** khóa API, GPU hay Internet (sau khi cài xong thư viện).
 
-> Lưu ý bảo mật: bộ tài liệu có thể chứa họ tên, mã sinh viên, số điện thoại. **Không** đăng lên mạng, nhóm công khai,
+> Lưu ý bảo mật: bộ tài liệu chứa họ tên, mã sinh viên, số điện thoại. **Không** đăng lên mạng, nhóm công khai,
 > GitHub hay chia sẻ cho người ngoài nhóm.
 
 ## 2. Cài đặt (làm một lần)
@@ -54,7 +54,7 @@ python review.py --part {PART}
 - **Không đóng cửa sổ PowerShell** trong lúc làm việc. Muốn dừng: bấm `Ctrl+C` trong cửa sổ đó.
 - Nếu trình duyệt không tự mở: dán địa chỉ trên vào trình duyệt. Nếu cổng 8765 bận, chương trình tự đổi cổng và in địa chỉ mới.
 - Sau khi cập nhật chương trình hoặc mở lại, nhấn `Ctrl+F5` để trình duyệt tải bản mới.
-- Ảnh được tạo dần. Lần đầu mở một dòng có thể chờ 1-2 giây.
+- Ảnh được tạo dần. Lần đầu mở một dòng phải chờ 1-2 giây.
 
 ## 4. Cách duyệt
 
@@ -86,7 +86,7 @@ Gõ chữ đúng thay cho **đúng đoạn "OCR đọc"**, không phải cả c�
 - Ô **Đã duyệt** tự tick khi bạn đổi Đúng/Sai hoặc gõ vào ô sửa. Dòng bạn xem rồi và thấy LLM đúng thì **tick tay**.
 - Nút **"Đánh dấu đã duyệt các dòng đang hiện"** tick hàng loạt cho các dòng đang hiện (sau khi lọc). Chỉ dùng khi bạn **đã thật sự xem**.
 - Nút **Accept** ghi **chỉ các dòng đã duyệt** vào kết quả. Các dòng đó biến mất khỏi danh sách; dòng chưa duyệt vẫn ở lại.
-  Bạn có thể Accept nhiều lần, **nên Accept thường xuyên** (ví dụ sau mỗi 50-100 dòng).
+  Bạn được Accept nhiều lần, **nên Accept thường xuyên** (ví dụ sau mỗi 50-100 dòng).
 - Các nút lọc: **"Chỉ hiện có cảnh báo"**, **"Chỉ hiện dòng Sai"**, **"Ẩn dòng đã duyệt"**.
 - Dòng có **cảnh báo** (số liệu chưa được OCR thứ hai xác nhận, LLM chưa chắc, sửa cấu trúc bảng) được xếp **lên đầu**.
   Hãy xem kỹ các dòng này, nhất là **số liệu** (số tiền, ngày, điểm, mã học phần).
@@ -103,7 +103,7 @@ Sau mỗi đợt làm (hoặc khi xong):
 4. Đặt tên: `corrected_phan{PART_FILE}_ngay-thang.zip`, ví dụ `corrected_phan1_2_20-11.zip`.
 5. Gửi file cho người giao việc (Drive/Zalo/email). File chỉ khoảng 8 MB.
 
-Chỉ gửi **thư mục `corrected`**. Không sửa tay các file bên trong. Bạn có thể nộp nhiều lần; lần sau chứa cả kết quả lần trước.
+Chỉ gửi **thư mục `corrected`**. Không sửa tay các file bên trong. Bạn được nộp nhiều lần; lần sau chứa cả kết quả lần trước.
 
 ## 6. Gặp lỗi
 
@@ -124,7 +124,7 @@ Chỉ gửi **thư mục `corrected`**. Không sửa tay các file bên trong. B
 - Đừng Accept khi chưa xem. Dòng chưa xem hãy để nguyên.
 - Đừng đoán chữ khi ảnh mờ hoặc không rõ.
 
-## 8. Duyệt bảng do VLM đọc lại (ctdt) — `table-vlm-review-ui`
+## 8. Duyệt bảng do VLM đọc lại (ctdt) - `table-vlm-review-ui`
 
 Dành cho người soát các trang bảng ctdt mà VLM đã đọc lại (`data/interim/table_vlm/`). Cùng cách chạy với giao diện ở mục 3: máy chủ cục bộ
 chỉ nghe ở `127.0.0.1`, không cần Internet hay khóa API, tiến độ tự lưu.
@@ -146,14 +146,14 @@ Lần đầu **nhập tên vào ô "Người soát"** (được lưu cùng mỗi
 | Spot check | các trang trong `data/processed/table_vlm_spot_check.md` |
 | Còn need_review | trang bị loại (cân nhắc `force_accept`) |
 
-Tick "chỉ hiện trang chưa duyệt" để ẩn trang đã có kết quả. Một trang có thể nằm trong nhiều hàng đợi; kết quả mới nhất của trang áp dụng cho mọi hàng.
+Tick "chỉ hiện trang chưa duyệt" để ẩn trang đã có kết quả. Một trang được phép nằm trong nhiều hàng đợi; kết quả mới nhất của trang áp dụng cho mọi hàng.
 
 **Mỗi trang:** bên trái là ảnh gốc (cuộn chuột để zoom tại con trỏ, kéo chuột để di chuyển, nút *Vừa khung*/*100%*). Bên phải:
 
 - Ô thông tin: tỉ lệ số trùng, `ocr_recall`, `need_review`, `spot_check`, `continued_header`, `rows_fixed`.
 - Tab **a) Bản VLM** (bảng Markdown vẽ thành bảng; số/mã chỉ có ở VLM tô **vàng**), **b) VLM thô** (kèm các chỗ khác bản chuẩn hóa),
   **c) OCR cũ** (số/mã có ở OCR nhưng không có ở VLM tô **đỏ**; được liệt kê riêng bên dưới).
-- Gợi ý cho trang (ví dụ "kiểm tra GE12 → GE112?"); nếu có file `data/processed/soat_anh.md` thì hiện thêm các dòng nhận xét nhắc "trang N" của tài liệu đó.
+- Gợi ý cho trang (ví dụ "kiểm tra GE12 -> GE112?"); nếu có file `data/processed/soat_anh.md` thì hiện thêm các dòng nhận xét nhắc "trang N" của tài liệu đó.
 - Các mục sửa đang có của trang và trạng thái (`de_xuat` / `da_xac_nhan`).
 
 **Thao tác:**
@@ -162,10 +162,10 @@ Tick "chỉ hiện trang chưa duyệt" để ẩn trang đã có kết quả. M
 |---|---|---|
 | Đúng | `A` | trang ổn, không cần sửa |
 | Không chắc | `U` | đánh dấu xem lại sau |
-| Xác nhận mục sửa | — | chuyển mục `de_xuat` của trang sang `da_xac_nhan` |
-| Thêm sửa… | — | gõ `find` / `replace` / lý do; kiểm tra `find` khớp **đúng 1 lần** (0 hoặc nhiều lần thì báo lỗi, không lưu); xem trước dòng trước/sau khi sửa |
-| force_accept / force_reject | — | dùng lại trang `need_review` / loại trang đang dùng (quay về OCR cũ) |
-| ← / → | phím mũi tên | trang trước / sau trong hàng đợi |
+| Xác nhận mục sửa | - | chuyển mục `de_xuat` của trang sang `da_xac_nhan` |
+| Thêm sửa... | - | gõ `find` / `replace` / lý do; kiểm tra `find` khớp **đúng 1 lần** (0 hoặc nhiều lần thì báo lỗi, không lưu); xem trước dòng trước/sau khi sửa |
+| force_accept / force_reject | - | dùng lại trang `need_review` / loại trang đang dùng (quay về OCR cũ) |
+| <- / -> | phím mũi tên | trang trước / sau trong hàng đợi |
 
 Chỉ gõ chữ nhìn thấy trong ảnh; không đoán khi ảnh mờ (bấm **Không chắc**). Ô ghi chú được lưu cùng quyết định.
 
@@ -186,7 +186,7 @@ python scripts/ingest.py --stage chunk --config all
 Loader chỉ áp dụng mục `da_xac_nhan` (sửa chuỗi, `force_accept`, `force_reject`); mục `de_xuat` bị bỏ qua. Nếu một mục sửa không còn khớp đúng 1 lần, chunking dừng và báo lỗi.
 
 
-## 9. Duyệt bộ câu hỏi đánh giá retrieval — `scripts/review_testset.py`
+## 9. Duyệt bộ câu hỏi đánh giá retrieval - `scripts/review_testset.py`
 
 Bộ câu hỏi (`data/eval/questions.jsonl`) dùng để **chốt cấu hình retrieval** (có rerank không, `fusion_w`, `n_rerank`, ngưỡng từ chối). Câu sai đáp án làm sai cả kết luận,
 nên mỗi câu cần một người đọc kỹ. Đáp án của mỗi câu là **đoạn văn bản (span)** trong tài liệu, không phải chunk.
@@ -213,29 +213,29 @@ Với mỗi câu, tự hỏi:
 3. Câu có trả lời được bằng **kiến thức chung** không cần tài liệu không? (Nếu LLM đã đánh dấu, phải tích xác nhận mới chấp nhận được.)
 4. Có **tên người thật** không? (Có thì sửa thành tên giả hoặc Loại.)
 5. Câu phụ thuộc khóa: `user_ctx.khoa` và phiên bản (hiện ở nhãn vàng) có khớp với tài liệu không?
-6. Độ trùng từ cao (nhãn đỏ > 0,7): câu hỏi chép gần nguyên văn tài liệu, kết quả sẽ thiên về BM25 — nên viết lại cho tự nhiên hơn hoặc Loại.
+6. Độ trùng từ cao (nhãn đỏ > 0,7): câu hỏi chép gần nguyên văn tài liệu, kết quả sẽ thiên về BM25 - nên viết lại cho tự nhiên hơn hoặc Loại.
 
 Thao tác (có phím tắt khi con trỏ không nằm trong ô nhập):
 - **Chấp nhận** `A`: giữ nguyên. Nếu bạn đã sửa chữ/span/loại trước đó thì trạng thái tự thành `edited`.
 - **Lưu bản sửa** `E`: sửa câu hỏi, câu trả lời, loại, khóa, hành vi, rồi lưu.
-- **Chọn lại span**: kéo chuột chọn đoạn trên văn bản → bấm *+ Thêm vùng chọn làm span mới*, hoặc bấm *chọn* ở một span rồi *Thay span đang chọn bằng vùng chọn*. Chọn **ngắn nhất có thể** nhưng đủ ý
-  (một câu, một Khoản, hoặc một dòng bảng). Câu loại `nhieu_doan` cần ≥ 2 span. *Mở rộng ±* / *Toàn văn* để xem thêm ngữ cảnh.
-- **Loại** `R`: chọn lý do (sai đáp án, mơ hồ, chép nguyên văn, kiến thức chung, trùng, có tên thật, không thực tế…).
+- **Chọn lại span**: kéo chuột chọn đoạn trên văn bản -> bấm *+ Thêm vùng chọn làm span mới*, hoặc bấm *chọn* ở một span rồi *Thay span đang chọn bằng vùng chọn*. Chọn **ngắn nhất** nhưng đủ ý
+  (một câu, một Khoản, hoặc một dòng bảng). Câu loại `nhieu_doan` cần >= 2 span. *Mở rộng ±* / *Toàn văn* để xem thêm ngữ cảnh.
+- **Loại** `R`: chọn lý do (sai đáp án, mơ hồ, chép nguyên văn, kiến thức chung, trùng, có tên thật, không thực tế...).
 - **Không chắc** `U`: câu vẫn nằm trong hàng đợi chưa duyệt, để hỏi người khác. Nhớ ghi chú.
-- `J`/`K` (hoặc ←/→): câu sau / câu trước.
+- `J`/`K` (hoặc <-/->): câu sau / câu trước.
 
 ### 9.3 Tab "Ngoài phạm vi"
 
 Duyệt các câu mà hệ thống **phải từ chối** (không liên quan; cùng lĩnh vực nhưng kho không có; hỏi thông tin cá nhân sinh viên với tên giả; dễ gây nhầm). Bấm **Chạy thử retrieval** để xem 5 đoạn hybrid trả về:
-- Nếu kho **thực sự có** câu trả lời → *Loại* với lý do "kho có câu trả lời" (câu đó không còn là câu ngoài phạm vi).
-- Nếu các đoạn trả về chỉ gần chủ đề nhưng không nói điều được hỏi → *Chấp nhận*.
-- Câu hỏi thông tin cá nhân phải dùng tên giả rõ ràng (Nguyễn Văn A, Trần Thị B…); **không đưa tên thật** vào bất kỳ câu nào.
+- Nếu kho **thực sự có** câu trả lời -> *Loại* với lý do "kho có câu trả lời" (câu đó không còn là câu ngoài phạm vi).
+- Nếu các đoạn trả về chỉ gần chủ đề nhưng không nói điều được hỏi -> *Chấp nhận*.
+- Câu hỏi thông tin cá nhân phải dùng tên giả rõ ràng (Nguyễn Văn A, Trần Thị B...); **không đưa tên thật** vào bất kỳ câu nào.
 
 Nút chạy thử cần Qdrant đang chạy và khóa OpenAI (để embedding câu hỏi). Không có thì UI báo lỗi, các chức năng khác vẫn dùng được.
 
 ### 9.4 Tab "Thêm câu người viết" (20 câu / cả nhóm)
 
-Viết câu hỏi **như sinh viên thật hỏi** (lấy ý từ câu hỏi thường gặp, nhóm Facebook lớp; có thể viết tắt K38, HK1, TC, CTĐT, hoặc không dấu):
+Viết câu hỏi **như sinh viên thật hỏi** (lấy ý từ câu hỏi thường gặp, nhóm Facebook lớp; được viết tắt K38, HK1, TC, CTĐT, hoặc không dấu):
 1. Gõ câu hỏi và câu trả lời ngắn; chọn loại; nhập khóa nếu câu phụ thuộc khóa.
 2. Tìm tài liệu (lọc theo loại, gõ một phần tiêu đề), bấm vào để mở toàn văn.
 3. **Kéo chuột chọn đoạn đáp án**, bấm *+ Thêm vùng chọn làm span*; câu cần 2 chỗ thì thêm 2 span.
@@ -246,7 +246,7 @@ Câu người viết được ghi `created_by: human`, trạng thái `accepted`.
 ### 9.5 Tab "Tổng kết"
 
 Số câu theo trạng thái × `doc_type` × `type`, phân bố độ trùng từ, số câu dev/test, số câu phụ thuộc khóa và câu người viết. Nút *Xuất* ghi `data/eval/questions_summary.md`.
-Mục tiêu sau duyệt: ~100 câu có đáp án (quy chế 25, CTĐT 15, học phí 15, lịch thi + TKB 10, kế hoạch 10, thông báo 15, còn lại 10), ~20 câu ngoài phạm vi, ≥ 10 câu phụ thuộc khóa
+Mục tiêu sau duyệt: ~100 câu có đáp án (quy chế 25, CTĐT 15, học phí 15, lịch thi + TKB 10, kế hoạch 10, thông báo 15, còn lại 10), ~20 câu ngoài phạm vi, >= 10 câu phụ thuộc khóa
 kèm 5 câu cùng nội dung không có khóa, 20 câu người viết.
 
 ### 9.6 Sau khi duyệt xong (người phụ trách)

@@ -14,7 +14,7 @@ Với một span S và một danh sách chunk C1..Cr (theo thứ tự xếp hạ
 phủ(S; C1..Cr) = |S ∩ (hợp các Ci có cùng doc_id với S)| / |S|     (đếm theo ký tự)
 ```
 
-Chunk khác `doc_id` không góp phần. Các chunk chồng lấn nhau không bị đếm hai lần (lấy hợp khoảng). Span được tính là **trúng** khi độ phủ ≥ 0,5. Không yêu cầu một chunk đơn lẻ phải phủ đủ: một span bị chia ra nhiều chunk liền kề vẫn trúng nếu hợp của chúng đủ 50%.
+Chunk khác `doc_id` không góp phần. Các chunk chồng lấn nhau không bị đếm hai lần (lấy hợp khoảng). Span được tính là **trúng** khi độ phủ >= 0,5. Không yêu cầu một chunk đơn lẻ phải phủ đủ: một span bị chia ra nhiều chunk liền kề vẫn trúng nếu hợp của chúng đủ 50%.
 
 Ngoại lệ: cấu hình `c2_novlm` (không khớp tọa độ vì bảng VLM đã được thay) dùng độ phủ theo **token nội dung** của `quote` (bỏ từ dừng): tỉ lệ token của quote có trong hợp token các chunk cùng `doc_id`, ngưỡng cũng 0,5.
 
@@ -22,9 +22,9 @@ Ngoại lệ: cấu hình `c2_novlm` (không khớp tọa độ vì bảng VLM �
 
 | Chỉ số | Định nghĩa |
 |---|---|
-| Hạng đạt của span | Số r nhỏ nhất sao cho phủ(S; C1..Cr) ≥ 0,5 (không có thì span chưa đạt). |
-| Recall@k (k = 1, 3, 5) | Span trúng nếu hạng đạt ≤ k, tức hợp các chunk top-k cùng `doc_id` phủ ≥ 50% span. Câu `expected_match = "any"`: 1 nếu có ít nhất một span trúng, ngược lại 0. Các câu còn lại: tỉ lệ span trúng (câu một span cho 0 hoặc 1). |
-| MRR | 1 / r, với r là hạng của chunk đầu tiên mà khi cộng dồn tới chunk đó, độ phủ đạt ≥ 50%. `any`: r nhỏ nhất trong các span. Còn lại: r lớn nhất, tức hạng mà mọi span đều đã đạt. Không đạt thì 0. |
+| Hạng đạt của span | Số r nhỏ nhất sao cho phủ(S; C1..Cr) >= 0,5 (không có thì span chưa đạt). |
+| Recall@k (k = 1, 3, 5) | Span trúng nếu hạng đạt <= k, tức hợp các chunk top-k cùng `doc_id` phủ >= 50% span. Câu `expected_match = "any"`: 1 nếu có ít nhất một span trúng, ngược lại 0. Các câu còn lại: tỉ lệ span trúng (câu một span cho 0 hoặc 1). |
+| MRR | 1 / r, với r là hạng của chunk đầu tiên mà khi cộng dồn tới chunk đó, độ phủ đạt >= 50%. `any`: r nhỏ nhất trong các span. Còn lại: r lớn nhất, tức hạng mà mọi span đều đã đạt. Không đạt thì 0. |
 | Recall@budget | Như Recall@k nhưng trên tập mục thực sự vào context sau ngân sách 1500 token (không xét thứ hạng). C3 dùng khoảng của parent; mục bị cắt bớt được thu hẹp theo tỉ lệ chữ còn lại. |
 
 ## Quy tắc nhiều span (`expected_match`)

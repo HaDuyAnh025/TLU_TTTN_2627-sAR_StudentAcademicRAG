@@ -1,6 +1,6 @@
-# sAR – Chatbot RAG hỗ trợ học vụ
+# sAR - Chatbot RAG hỗ trợ học vụ
 
-Hệ thống hỏi–đáp dựa trên kỹ thuật **RAG (Retrieval-Augmented Generation)**, giúp sinh viên tra cứu quy chế, thông báo, biểu mẫu và hướng dẫn học vụ. Câu trả lời luôn kèm **nguồn trích dẫn** (file / link / trang) và từ chối trả lời khi tài liệu không có thông tin.
+Hệ thống hỏi-đáp dựa trên kỹ thuật **RAG (Retrieval-Augmented Generation)**, giúp sinh viên tra cứu quy chế, thông báo, biểu mẫu và hướng dẫn học vụ. Câu trả lời luôn kèm **nguồn trích dẫn** (file / link / trang) và từ chối trả lời khi tài liệu không có thông tin.
 
 > **Trạng thái:** đang trong giai đoạn thiết lập khung dự án. Cấu trúc thư mục đã có, các module đang được triển khai theo kế hoạch 10 tuần (xem mục [Lộ trình](#lộ-trình)).
 
@@ -8,7 +8,7 @@ Hệ thống hỏi–đáp dựa trên kỹ thuật **RAG (Retrieval-Augmented G
 
 - Trả lời câu hỏi học vụ bằng tiếng Việt dựa trên tài liệu chính thức của trường.
 - Trích dẫn nguồn cho mọi câu trả lời, hạn chế tối đa việc mô hình tự bịa (hallucination).
-- Đo lường chất lượng bằng bộ câu hỏi chuẩn (50–100 câu) và các chỉ số RAGAS.
+- Đo lường chất lượng bằng bộ câu hỏi chuẩn (50-100 câu) và các chỉ số RAGAS.
 
 ## Luồng xử lý
 
@@ -18,7 +18,7 @@ Nguồn (web, PDF, DOCX, HTML)
    ▼
 Document (text + nguồn)  ──►  làm sạch (bỏ header/footer, ký tự lạ)
    ▼
-Chunking (overlap 10–20%) + metadata (nguồn, ngày, chương/mục, phiên bản)
+Chunking (overlap 10-20%) + metadata (nguồn, ngày, chương/mục, phiên bản)
    ▼
 Embedding  ──►  Vector store (FAISS / Chroma / Qdrant)
    ▼
@@ -44,7 +44,7 @@ Prompt (ngữ cảnh + câu hỏi) ──► LLM ──► Câu trả lời + ng
 
 ```
 sAR/
-├─ configs/              # Cấu hình có thể chỉnh (YAML), tách khỏi code
+├─ configs/              # Cấu hình chỉnh được (YAML), tách khỏi code
 │   ├─ sources.yaml      #   nguồn cần crawl
 │   ├─ chunking.yaml     #   kích thước chunk, overlap
 │   ├─ embedding.yaml    #   mô hình embedding
@@ -66,7 +66,7 @@ sAR/
 │   ├─ generation/       #   prompts, llm, guardrails
 │   ├─ enhancement/      #   normalizer, query_rewriter, memory, cache
 │   ├─ evaluation/       #   retrieval_metrics, ragas_eval, ablation
-│   └─ pipeline.py       #   ghép toàn bộ: câu hỏi → câu trả lời + nguồn
+│   └─ pipeline.py       #   ghép toàn bộ: câu hỏi -> câu trả lời + nguồn
 ├─ app/                  # Giao diện web (Streamlit/Gradio)
 ├─ scripts/              # Điểm chạy: ingest.py, ask.py (chỉ gọi vào src/rag)
 ├─ tests/                # Kiểm thử, chạy offline (mock embedding/LLM)
@@ -103,14 +103,14 @@ OPENAI_API_KEY=...
 ## Cách dùng (dự kiến)
 
 ```powershell
-# 1. Đưa tài liệu vào: load → làm sạch → chunk → embed → lưu index
+# 1. Đưa tài liệu vào: load -> làm sạch -> chunk -> embed -> lưu index
 python scripts/ingest.py
 
 # 2. Đặt câu hỏi
 python scripts/ask.py "Điều kiện để được xét tốt nghiệp là gì?"
 ```
 
-Các tham số (kích thước chunk, mô hình embedding, top_k, reranker, LLM…) chỉnh trong thư mục `configs/`.
+Các tham số (kích thước chunk, mô hình embedding, top_k, reranker, LLM...) chỉnh trong thư mục `configs/`.
 
 ## Trả lời có trích dẫn: CLI, API và giao diện demo
 
@@ -158,15 +158,15 @@ Dữ liệu ứng dụng lưu ở `data/app/app.db` (gitignore); làm sạch tr�
 | 5 | Prompt + LLM: trả lời có trích dẫn, guardrail chống hallucination | `generation/` |
 | 6 | Cải thiện chất lượng: viết tắt/thuật ngữ, query rewriting, multi-query, memory, cache | `enhancement/` |
 | 7 | Web UI: hiển thị nguồn, lịch sử hội thoại, nút feedback, gợi ý câu hỏi | `app/` |
-| 8 | Đánh giá: 50–100 câu test; Precision@k, Recall@k, MRR; RAGAS; so sánh no-RAG vs RAG | `evaluation/`, `data/eval` |
-| 9–10 | Báo cáo, tài liệu kiến trúc, demo, slide + video | `docs/` |
+| 8 | Đánh giá: 50-100 câu test; Precision@k, Recall@k, MRR; RAGAS; so sánh no-RAG vs RAG | `evaluation/`, `data/eval` |
+| 9-10 | Báo cáo, tài liệu kiến trúc, demo, slide + video | `docs/` |
 
 ## Sản phẩm bàn giao
 
 - Repo RAG pipeline (crawler + chunker + retriever + LLM)
 - Vector DB + tài liệu đã index
 - Chatbot web hoạt động end-to-end
-- Bộ test 50–100 câu + báo cáo RAGAS
+- Bộ test 50-100 câu + báo cáo RAGAS
 - Báo cáo đánh giá + slide demo
 - Tài liệu kiến trúc + README
 

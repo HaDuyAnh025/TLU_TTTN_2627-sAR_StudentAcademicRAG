@@ -1,4 +1,4 @@
-# Trợ lý Học vụ — Frontend
+# Trợ lý Học vụ - Frontend
 
 Giao diện web cho hệ thống RAG tra cứu thông tin học vụ (sinh viên không cần đăng nhập; trang quản trị cần đăng nhập).
 Next.js 16 (App Router, Cache Components) + TypeScript + Tailwind CSS v4. Có hai chế độ dữ liệu:
@@ -7,7 +7,7 @@ Next.js 16 (App Router, Cache Components) + TypeScript + Tailwind CSS v4. Có ha
 
 Thiết kế chuẩn: [`../docs/ui-design/SPEC.md`](../docs/ui-design/SPEC.md), ảnh trong `../docs/ui-design/screenshots/`,
 kế hoạch kiến trúc [`../docs/ui-design/PLAN.md`](../docs/ui-design/PLAN.md). Lưu ý:
-Next.js 16 khác bản cũ — đọc `node_modules/next/dist/docs/` trước khi viết code).
+Next.js 16 khác bản cũ - đọc `node_modules/next/dist/docs/` trước khi viết code).
 
 ## Cài đặt và chạy
 
@@ -55,21 +55,21 @@ Token lưu ở `localStorage` khóa `sar_admin_token`; backend trả 401 thì t�
 ## Dữ liệu mẫu
 
 Trạng thái mock lưu trong `localStorage` với tiền tố `sar_mock_` (hội thoại, tin nhắn, đánh giá, tài liệu, phản hồi).
-Muốn đưa về dữ liệu mẫu ban đầu: mở `/dev/components` → nút **Reset dữ liệu mẫu** (hoặc xóa các khóa `sar_mock_*` trong DevTools).
+Muốn đưa về dữ liệu mẫu ban đầu: mở `/dev/components` -> nút **Reset dữ liệu mẫu** (hoặc xóa các khóa `sar_mock_*` trong DevTools).
 `session_id` của sinh viên lưu ở khóa `sar_session_id`.
 
 ## Các route
 
 | Route | Màn | Ghi chú |
 |---|---|---|
-| `/` | Màn 1 — chào + gợi ý câu hỏi | Gửi câu hỏi → tạo hội thoại → chuyển `/c/[id]` |
-| `/c/[conversationId]` | Màn 2 — chat + panel nguồn | Trả lời hiện dần, đánh giá Đúng/Sai, tạo lại, xem PDF |
+| `/` | Màn 1 - chào + gợi ý câu hỏi | Gửi câu hỏi -> tạo hội thoại -> chuyển `/c/[id]` |
+| `/c/[conversationId]` | Màn 2 - chat + panel nguồn | Trả lời hiện dần, đánh giá Đúng/Sai, tạo lại, xem PDF |
 | `/privacy` | Chính sách dữ liệu | Đọc `GET /api/privacy-info` khi backend có; trước đó dùng nội dung tĩnh trong `services/privacy.service.ts` |
-| `/admin/login` | A1 — đăng nhập quản trị | |
-| `/admin` | — | Chuyển sang `/admin/documents` |
-| `/admin/documents` | A2 — kho tài liệu | Thêm / lọc / Re-index / Xóa, tiến trình 4 bước |
-| `/admin/documents/[docId]` | A3 — chi tiết tài liệu | Chunk, thử truy xuất, Re-index, Xóa |
-| `/admin/feedback` | A4 — phản hồi | Danh sách + chi tiết, xử lý, bộ test, xuất CSV |
+| `/admin/login` | A1 - đăng nhập quản trị | |
+| `/admin` | - | Chuyển sang `/admin/documents` |
+| `/admin/documents` | A2 - kho tài liệu | Thêm / lọc / Re-index / Xóa, tiến trình 4 bước |
+| `/admin/documents/[docId]` | A3 - chi tiết tài liệu | Chunk, thử truy xuất, Re-index, Xóa |
+| `/admin/feedback` | A4 - phản hồi | Danh sách + chi tiết, xử lý, bộ test, xuất CSV |
 | `/dev/components` | Trang kiểm thử thành phần | **Chỉ khi chạy dev**; bản production trả 404 |
 
 Các route `/admin/*` (trừ `/admin/login`) nằm trong nhóm `(protected)`: `AdminAuthGuard` chuyển về `/admin/login` khi chưa có token.
@@ -121,7 +121,7 @@ frontend/
 ## Hành vi ở chế độ thật
 
 - **Hội thoại mới:** màn 1 chuyển sang `/c/new-<uuid>` (câu hỏi giữ trong `sessionStorage`); `POST /api/chat` không kèm
-  `conversation_id` tạo hội thoại, URL đổi thành `/c/conv_…`.
+  `conversation_id` tạo hội thoại, URL đổi thành `/c/conv_...`.
 - **`session_id`:** UUID tạo một lần, lưu `localStorage` (`sar_session_id`).
 - **Trạng thái câu trả lời:** `ok`, `no_source` (nhãn theo `refusal_kind`, nội dung lấy nguyên từ `answer`), `need_khoa` (nút chọn khóa; khóa đã chọn
   lấy từ `user_ctx` của API, `sar_khoa_<conversation_id>` trong `localStorage` chỉ là dự phòng).

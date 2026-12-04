@@ -17,7 +17,7 @@ scp -i $K -P CỔNG ..\sar_gpu_pack.zip root@IP:/root/
 ssh -i $K -p CỔNG root@IP "nvidia-smi; df -h /"
 ```
 
-## 2. Trên máy thuê: giải nén và cài đặt (BẮT BUỘC chạy bằng nohup, SSH có thể bị ngắt)
+## 2. Trên máy thuê: giải nén và cài đặt (BẮT BUỘC chạy bằng nohup, phòng khi SSH bị ngắt)
 ```bash
 apt-get update -qq && apt-get install -y -qq unzip
 mkdir -p ~/sAR && unzip -q ~/sar_gpu_pack.zip -d ~/sAR && cd ~/sAR
@@ -25,7 +25,7 @@ nohup bash deploy/setup_ubuntu.sh > /root/setup.log 2>&1 &
 tail -f /root/setup.log        # chờ thấy dòng "cuda True" và "XONG"; Ctrl+C để thoát xem log
 ```
 
-## 3. Chạy thử 2 file để chắc chắn mọi thứ ổn (khoảng 1 phút)
+## 3. Chạy thử 2 file để kiểm tra mọi thứ ổn (khoảng 1 phút)
 ```bash
 cd ~/sAR && source .venv/bin/activate
 python scripts/ingest.py --stage extract --base-engine vietocr:vgg_transformer --limit 2
@@ -51,7 +51,7 @@ scp -r -i $K -P CỔNG root@IP:/root/sAR/data/interim/extract .\data\interim\
 ```bash
 python scripts/ingest.py --stage verify     # phải ra "KẾT QUẢ: ĐẠT"
 ```
-Rồi tải bản cuối về (lệnh ở bước 5), chạy lại `verify` trên máy bạn để chắc chắn dữ liệu đến nơi nguyên vẹn,
+Rồi tải bản cuối về (lệnh ở bước 5), chạy lại `verify` trên máy bạn để xác nhận dữ liệu đến nơi nguyên vẹn,
 **sau đó tắt/xóa máy trên trang quản lý** và xác nhận đã dừng tính tiền.
 
 ## Cấu trúc kết quả (`data/interim/extract/<tên file>.json`, kèm `.json.sha256`)

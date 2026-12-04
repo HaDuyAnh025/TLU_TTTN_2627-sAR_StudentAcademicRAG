@@ -2,7 +2,7 @@
  * dc-lite.js — tiny runtime that makes the exported design screens run offline.
  * It renders the <x-dc> template of a page using the page's `class Component extends DCLogic`.
  *
- * Template syntax (for readers / AI tools):
+ * Template syntax (for readers):
  *   {{ path }}                      dotted lookup into the object returned by renderVals()
  *   <sc-for list="{{ xs }}" as="x"> repeat children for each item (x, $index in scope)
  *   <sc-if value="{{ cond }}">      render children only when cond is truthy

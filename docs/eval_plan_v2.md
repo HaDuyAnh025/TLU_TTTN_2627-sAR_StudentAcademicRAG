@@ -25,7 +25,7 @@ Không có `TEST2_FROZEN.md` thì chưa chạy chọn.
 
 ## 2. Hệ thống và ứng viên
 
-**A. Hội thoại nhiều lượt** — luôn có trong v2, không phải ứng viên. Có history (tối đa 3 câu hỏi trước của cùng hội thoại) thì gpt-4o-mini (temperature 0, max_tokens 120) viết lại câu hiện tại thành câu độc lập; khóa người dùng đã khai (`user_ctx`) được giữ. Không có history thì bỏ qua. Mốc v1 tắt A.
+**A. Hội thoại nhiều lượt** - luôn có trong v2, không phải ứng viên. Có history (tối đa 3 câu hỏi trước của cùng hội thoại) thì gpt-4o-mini (temperature 0, max_tokens 120) viết lại câu hiện tại thành câu độc lập; khóa người dùng đã khai (`user_ctx`) được giữ. Không có history thì bỏ qua. Mốc v1 tắt A.
 
 **B. Chuẩn hóa câu hỏi** (ứng viên)
 - `B0`: không làm gì.
@@ -39,13 +39,13 @@ Khi B1/B2 bật: `query_parser` (khóa, bậc, học kỳ), bộ lọc, cổng t
 - `G1`: từ chối nếu `dense < t_d`.
 - `G2`: từ chối nếu `dense < t_d` HOẶC `bm25 / n < t_b`, với `n` = số term BM25 **khác nhau** của truy vấn (sau pyvi, bỏ stopword, gồm term miền như `khoa_38`), tức đúng các term được cộng điểm.
 
-**D. Cache câu trả lời** — không phải ứng viên chất lượng; **tắt khi đánh giá**.
+**D. Cache câu trả lời** - không phải ứng viên chất lượng; **tắt khi đánh giá**.
 
 ## 3. Chọn ngưỡng cổng mới
 
 Theo đúng quy tắc đã dùng cho v1 (`retrieval_eval.pick_threshold`), trên dev ∪ dev2:
 - Câu dương: `expected_behavior = answer`; câu âm: `expected_behavior = refuse`. Câu `ask_clarify` không tham gia.
-- Mỗi tín hiệu chọn **riêng**: ngưỡng chặn nhiều câu refuse nhất với điều kiện giữ ≥ 95% câu answer; hòa thì ngưỡng thấp hơn. G2 ghép hai ngưỡng bằng HOẶC (như v1); báo kèm tỉ lệ chặn nhầm của cổng ghép.
+- Mỗi tín hiệu chọn **riêng**: ngưỡng chặn nhiều câu refuse nhất với điều kiện giữ >= 95% câu answer; hòa thì ngưỡng thấp hơn. G2 ghép hai ngưỡng bằng HOẶC (như v1); báo kèm tỉ lệ chặn nhầm của cổng ghép.
 - Tín hiệu lấy từ chính truy vấn của cấu hình đang xét, nên ngưỡng được chọn riêng cho B0, B1, B2.
 - Lưu ý: G1/G2 chọn ngưỡng và được chấm trên cùng dev ∪ dev2 nên số trên tập chọn thiên lạc quan so với G0; test2 là phép kiểm không thiên lệch.
 
@@ -58,7 +58,7 @@ Lưới {B0, B1, B2} × {G0, G1, G2}, chạy end-to-end trên dev ∪ dev2 (A lu
 3. Hòa accuracy: chọn chi phí thấp hơn; vẫn hòa thì latency p50 thấp hơn.
 4. Không cấu hình nào đạt ràng buộc: v2 = A + B0 + G0.
 
-Bảng báo cáo: accuracy, refuse_correct, refuse_wrong, judge trung bình, number_recall, Recall@budget, chi phí, latency p50 — tách dev / dev2 / theo `nhom`. Judge, number_recall, citation_hit định nghĩa như `eval_plan_final.md` mục 3. Trần chi phí của runner `scripts/eval_v2.py`: **2 USD cho chọn, test2 và post-hoc cộng lại** (sổ `data/eval/runs/V2_COST.json`), dry-run trước.
+Bảng báo cáo: accuracy, refuse_correct, refuse_wrong, judge trung bình, number_recall, Recall@budget, chi phí, latency p50 - tách dev / dev2 / theo `nhom`. Judge, number_recall, citation_hit định nghĩa như `eval_plan_final.md` mục 3. Trần chi phí của runner `scripts/eval_v2.py`: **2 USD cho chọn, test2 và post-hoc cộng lại** (sổ `data/eval/runs/V2_COST.json`), dry-run trước.
 
 Cách chạy (cố định trước):
 - Lời gọi LLM giống hệt nhau (cùng prompt, tham số) giữa các hệ thống chỉ gọi một lần rồi dùng lại; chi phí và latency mỗi hệ thống vẫn tính đủ lời gọi đó. Nhờ vậy khác biệt giữa các ô không do nhiễu sinh của cùng một prompt.

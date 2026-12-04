@@ -1,4 +1,4 @@
-# Kế hoạch triển khai Frontend — Trợ lý Học vụ (sAR)
+# Kế hoạch triển khai Frontend - Trợ lý Học vụ (sAR)
 
 Tài liệu chốt kiến trúc, cấu trúc thư mục, hợp đồng dữ liệu/API và design tokens trước khi bắt đầu code giao diện trong `frontend/`.
 
@@ -13,24 +13,24 @@ Tài liệu chốt kiến trúc, cấu trúc thư mục, hợp đồng dữ li�
 1. **Phạm vi giai đoạn 1 (Mock-first):**
    - Triển khai toàn bộ **6 màn hình** cùng đầy đủ trạng thái bằng `frontend/src/services/mock.ts`.
    - **Không đụng tới `app/` (FastAPI)** trong giai đoạn này; chỉ đề xuất/nối API ở giai đoạn sau.
-   - Thứ tự thực hiện: Tokens + Components dùng chung (kèm trang kiểm thử `/dev/components`) → Màn 1 (`/`) → Màn 2 (`/c/[conversationId]`) → A1 (`/admin/login`) → A2 (`/admin/documents`) → A3 (`/admin/documents/[docId]`) → A4 (`/admin/feedback`).
+   - Thứ tự thực hiện: Tokens + Components dùng chung (kèm trang kiểm thử `/dev/components`) -> Màn 1 (`/`) -> Màn 2 (`/c/[conversationId]`) -> A1 (`/admin/login`) -> A2 (`/admin/documents`) -> A3 (`/admin/documents/[docId]`) -> A4 (`/admin/feedback`).
 2. **Xem PDF tại trang (`02e-pdf-viewer.png`):**
    - Render nội dung text của trang PDF tương ứng kèm đoạn trích được tô sáng nền `#E6E5F4` (`bg-bg-highlight`), cùng nút **Tải PDF** dùng URL file (`GET /api/files/{doc_id}`).
    - Chưa dùng `iframe` hay `pdf.js`.
 3. **Danh mục tài liệu (Màn A2, A3):**
    - Dùng đủ **12 `doc_type`** trong `configs/doc_meta.yaml` làm giá trị dữ liệu; ánh xạ nhãn hiển thị tiếng Việt trong `frontend/src/lib/constants.ts`:
-     - `quy_che` → `Quy chế`
-     - `ctdt` → `Chương trình đào tạo`
-     - `quy_trinh` → `Quy trình – thủ tục`
-     - `ke_hoach` → `Kế hoạch đào tạo`
-     - `hoc_phi` → `Học phí`
-     - `hoc_bong` → `Học bổng`
-     - `mon_thay_the` → `Môn học thay thế`
-     - `lien_he` → `Liên hệ`
-     - `lich_thi` → `Lịch thi`
-     - `tkb` → `Thời khóa biểu`
-     - `thong_bao` → `Thông báo`
-     - `khac` → `Khác`
+     - `quy_che` -> `Quy chế`
+     - `ctdt` -> `Chương trình đào tạo`
+     - `quy_trinh` -> `Quy trình - thủ tục`
+     - `ke_hoach` -> `Kế hoạch đào tạo`
+     - `hoc_phi` -> `Học phí`
+     - `hoc_bong` -> `Học bổng`
+     - `mon_thay_the` -> `Môn học thay thế`
+     - `lien_he` -> `Liên hệ`
+     - `lich_thi` -> `Lịch thi`
+     - `tkb` -> `Thời khóa biểu`
+     - `thong_bao` -> `Thông báo`
+     - `khac` -> `Khác`
    - **Không sửa `configs/doc_meta.yaml`**.
 4. **Lưu state mock & Reset dữ liệu mẫu:**
    - Lưu state mock (hội thoại, tin nhắn, đánh giá/phản hồi, danh sách tài liệu & thao tác admin) vào `localStorage` với tiền tố **`sar_mock_`**.
@@ -69,7 +69,7 @@ frontend/src/
 │  ├─ admin/
 │  │  ├─ login/
 │  │  │  └─ page.tsx                      # Màn A1 (/admin/login): Đăng nhập quản trị (không sidebar)
-│  │  └─ (protected)/                     # Route group A2–A4 (SidebarAdmin + AdminAuthGuard)
+│  │  └─ (protected)/                     # Route group A2-A4 (SidebarAdmin + AdminAuthGuard)
 │  │     ├─ layout.tsx                    # Shell: [SidebarAdmin 240px] + vùng nội dung padding 32px
 │  │     ├─ documents/
 │  │     │  ├─ page.tsx                   # Màn A2 (/admin/documents): Kho tài liệu + thêm/lọc/xóa/re-index
@@ -119,7 +119,7 @@ frontend/src/
 │  ├─ storage.ts                          # Helper localStorage an toàn SSR: session_id, JWT admin, sar_mock_*
 │  ├─ date-groups.ts                      # Nhóm lịch sử: Hôm nay / 7 ngày trước / Tháng trước + format ngày giờ
 │  ├─ markdown.tsx                        # Render câu trả lời có danh sách đánh số + chèn CitationBadge [1] tương tác
-│  └─ constants.ts                        # 4 nhóm gợi ý màn 1, map 12 doc_type → nhãn tiếng Việt, 5 lý do báo Sai
+│  └─ constants.ts                        # 4 nhóm gợi ý màn 1, map 12 doc_type -> nhãn tiếng Việt, 5 lý do báo Sai
 │
 └─ services/
    ├─ api.ts                              # HTTP client dùng NEXT_PUBLIC_API_BASE + Bearer token + switch mock/real
@@ -138,8 +138,8 @@ frontend/src/
 
 | Nhóm | Method & Path | Payload / Query | Response chính | Dùng ở | Trạng thái trong `app/` | Nguồn định nghĩa |
 |---|---|---|---|---|---|---|
-| Chat (SSE) | `POST /api/chat` | `{ session_id, conversation_id?, question }` | SSE events (`delta`, `done` → `AnswerMessage` kèm `title`, `related_questions`) | Màn 1, 2 | Chưa có | SPEC mục 6 + Quyết định 6 & bổ sung |
-| Tạo lại | `POST /api/messages/{id}/regenerate` | `{ session_id }` | SSE events → `AnswerMessage` mới | Màn 2 | Chưa có | Bổ sung từ SPEC mục 4 |
+| Chat (SSE) | `POST /api/chat` | `{ session_id, conversation_id?, question }` | SSE events (`delta`, `done` -> `AnswerMessage` kèm `title`, `related_questions`) | Màn 1, 2 | Chưa có | SPEC mục 6 + Quyết định 6 & bổ sung |
+| Tạo lại | `POST /api/messages/{id}/regenerate` | `{ session_id }` | SSE events -> `AnswerMessage` mới | Màn 2 | Chưa có | Bổ sung từ SPEC mục 4 |
 | Danh sách hội thoại | `GET /api/conversations?session_id=` | `session_id` | `ConversationSummary[]` (`conversation_id`, `title`, `updated_at`) | Sidebar SV | Chưa có | SPEC mục 6 |
 | Chi tiết hội thoại | `GET /api/conversations/{id}?session_id=` | `id`, `session_id` | `ConversationDetail` (`conversation_id`, `title`, `messages: AnswerMessage[]`) | Màn 2 | Chưa có | Bổ sung |
 | Xóa 1 hội thoại | `DELETE /api/conversations/{id}` | `id` | `{ ok: true }` | Màn 2 | Chưa có | SPEC mục 6 |
@@ -157,7 +157,7 @@ frontend/src/
 | Thử truy xuất | `POST /api/admin/retrieve-test` | `{ question, doc_id? }` | `{ items: RetrieveTestHit[] }` | A3 | Chưa có | SPEC mục 6 |
 | Danh sách phản hồi | `GET /api/admin/feedback?tab=` | `tab`: `all \| down \| up \| unhandled` | `{ items: AdminFeedbackItem[], stats: FeedbackStats, unhandled_wrong_count: number }` | A4, Sidebar Admin | Chưa có | SPEC mục 6 + bổ sung |
 | Cập nhật phản hồi | `PATCH /api/admin/feedback/{id}` | `{ handled?, in_test_set? }` | `AdminFeedbackItem` | A4 | Chưa có | SPEC mục 6 |
-| Xuất CSV phản hồi | `GET /api/admin/feedback/export.csv` | — | File `phan-hoi.csv` (UTF-8 BOM) | A4 | Chưa có | SPEC mục 6 |
+| Xuất CSV phản hồi | `GET /api/admin/feedback/export.csv` | - | File `phan-hoi.csv` (UTF-8 BOM) | A4 | Chưa có | SPEC mục 6 |
 
 ### 3.2. Kiểu dữ liệu bổ sung vào `src/lib/types.ts` (mở rộng mục 6 SPEC)
 

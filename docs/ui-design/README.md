@@ -1,4 +1,4 @@
-# Trợ lý Học vụ — Bộ thiết kế giao diện
+# Trợ lý Học vụ - Bộ thiết kế giao diện
 
 Bộ file thiết kế giao diện cho ứng dụng "Trợ lý Học vụ" (6 màn + các trạng thái).
 
@@ -6,15 +6,15 @@ Bộ file thiết kế giao diện cho ứng dụng "Trợ lý Học vụ" (6 m�
 
 | Thư mục / file | Dùng để làm gì |
 |---|---|
-| `SPEC.md` | **Đặc tả chính** — bố cục, từng màn, mọi trạng thái, hành vi từng nút, hợp đồng dữ liệu/API, trợ năng. |
-| `screenshots/` | 19 ảnh PNG 1440px của từng màn và trạng thái — “ảnh chuẩn” để đối chiếu giao diện. |
+| `SPEC.md` | **Đặc tả chính** - bố cục, từng màn, mọi trạng thái, hành vi từng nút, hợp đồng dữ liệu/API, trợ năng. |
+| `screenshots/` | 19 ảnh PNG 1440px của từng màn và trạng thái - “ảnh chuẩn” để đối chiếu giao diện. |
 | `prototype/` | Bản HTML **chạy được offline** (mở `prototype/index.html`). Bấm thử mọi nút, form, hộp thoại, thông báo. Font đã kèm sẵn. |
-| `design-tokens/` | `tokens.css` (CSS variables) và `tokens.json` — màu Đại học Thăng Long, kiểu chữ, bo góc, khoảng cách. |
+| `design-tokens/` | `tokens.css` (CSS variables) và `tokens.json` - màu Đại học Thăng Long, kiểu chữ, bo góc, khoảng cách. |
 | `assets/logo-mark.svg` | Biểu tượng ứng dụng (sách mở + kính lúp). |
 | `source/` | File `.dc.html` gốc của canvas (template `{{ }}` + `<sc-for>`/`<sc-if>` + class logic). Chỉ để tham khảo; cú pháp được giải thích ở đầu `prototype/dc-lite.js`. |
 
-> Dữ liệu trong thiết kế là **minh họa**. Chỗ ghi `[…]` (mức học phí, đợt xét tốt nghiệp…) phải lấy từ backend.
-> `prototype/dc-lite.js` chỉ là công cụ chạy thử — **không** dùng trong ứng dụng thật.
+> Dữ liệu trong thiết kế là **minh họa**. Chỗ ghi `[...]` (mức học phí, đợt xét tốt nghiệp...) phải lấy từ backend.
+> `prototype/dc-lite.js` chỉ là công cụ chạy thử - **không** dùng trong ứng dụng thật.
 
 ## Danh sách ảnh
 
