@@ -1,6 +1,6 @@
 # Kết quả đánh giá v2 (2026-12-03)
 
-Kế hoạch khai báo trước: [`eval_plan_v2.md`](eval_plan_v2.md). Mã chạy: `scripts/eval_v2.py` tại commit `3e1c595`. Mô hình trả lời gpt-4o-mini, judge gpt-5.4-mini (0/1/2). Tổng chi phí 0,196 USD.
+Kế hoạch khai báo trước: [`eval_plan_v2.md`](eval_plan_v2.md). Mã chạy: `scripts/eval_v2.py` tại commit `c93db0b`. Mô hình trả lời gpt-4o-mini, judge gpt-5.4-mini (0/1/2). Tổng chi phí 0,196 USD.
 Bản ghi từng câu (không commit): `data/eval/runs/20261203-173359_v2_dev/`, `20261203-174234_v2_TEST2/`, `20261203-174623_v2_TEST_posthoc/`.
 
 **v1** = cấu hình đóng băng. **v2 đã chọn** = A (viết lại câu hội thoại) + b1 (viết tắt + khôi phục dấu) + g0 (ngưỡng cổng v1).

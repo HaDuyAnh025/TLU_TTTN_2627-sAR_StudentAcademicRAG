@@ -19,7 +19,7 @@ Không có `TEST2_FROZEN.md` thì chưa chạy chọn.
 ## 1b. Rò rỉ đã biết (khai báo trước khi chạy)
 
 - Trước khi viết kế hoạch và mã, khi xem định dạng file `data/eval/test2.jsonl`, người cài đặt đã nhìn thấy câu `t2_027` (nhóm `tiep_noi`, thuộc **dev2**) cùng số câu theo `nhom`.
-- Câu `t2_027` (dev2) từng bị chép nguyên văn vào file test của bộ chấm ở commit `da8e194` (đã thay bằng câu bịa ở `136fdd9`).
+- Câu `t2_027` (dev2) từng bị chép nguyên văn vào file test của bộ chấm ở commit `e61eea0` (đã thay bằng câu bịa ở `b9b1e32`).
 - Câu này không được dùng làm ví dụ trong prompt, từ điển viết tắt hay test của v2. Từ điển viết tắt chỉ gồm đúng các mục được nêu trong đặc tả.
 - 11 câu có số trong đáp án vàng không nằm trong span: `t2_003, t2_007, t2_010, t2_011, t2_014, t2_018, t2_023, t2_025, t2_027, t2_030, t2_032`. Giữ nguyên, áp như nhau cho v1 và v2.
 
