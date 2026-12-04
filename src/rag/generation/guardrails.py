@@ -8,39 +8,71 @@ from decimal import Decimal, InvalidOperation
 # ------------------------------------------------------------------------------------------------ thông tin cá nhân
 PERSONAL_KW = re.compile(
     r"\b(điểm|bảng điểm|kết quả|gpa|cpa|thôi học|buộc thôi học|cảnh báo|học phí|công nợ|nợ môn|xếp loại|xếp hạng|học bổng|lịch học|lịch thi|rèn luyện)\b", re.I)
-STRONG_PERSONAL_SELF = re.compile(r"\b(điểm|bảng điểm|điểm số|kết quả học tập|gpa|cpa|công nợ|nợ môn)\s+(của\s+)?(tôi|em|mình|tớ)\b", re.I)
+# "điểm em khóa 38 ..." (KHÔNG có "của") là người hỏi tự giới thiệu khóa, không phải xin điểm của mình
+STRONG_PERSONAL_SELF = re.compile(
+    r"\b(điểm|bảng điểm|điểm số|kết quả học tập|gpa|cpa|công nợ|nợ môn)\s+(?:(của)\s+)?(tôi|em|mình|tớ)\b(?(2)|(?!\s+(?:là\s+sinh\s+viên\s+)?(?:khóa|khoá|k)\s*\d{2}\b))", re.I)
+STUDENT_CODE = re.compile(r"(?<![A-Za-z0-9])a\d{5}(?![A-Za-z0-9])", re.I)   # mã sinh viên: A + 5 số (mã học phần là 2–4 chữ + 3–4 số)
+# được gọi rõ là mã sinh viên: chặn dù không có từ khóa nào khác
+NAMED_STUDENT_CODE = re.compile(r"\b(?:mssv|msv|mã\s+sv|mã\s+sinh\s+viên|mã\s+số\s+sinh\s+viên)\s*(?:của\s+(?:em|tôi|mình)\s*)?(?:là\s*)?[:\-]?\s*a\d{5}(?![A-Za-z0-9])", re.I)
+PROFILE_KW = re.compile(r"\bhồ sơ\b", re.I)   # chỉ tính khi họ tên đứng sau từ chỉ người ("hồ sơ của ...", "bạn ...")
 ID_RE = re.compile(r"\b(?:mssv|msv|mã sinh viên|mã số sinh viên)\s*[:\-]?\s*[A-Za-z0-9]{6,12}\b|\b\d{8,10}\b", re.I)
-NAME_CUES = {"của", "bạn", "em", "anh", "chị", "sinh", "viên", "sv", "tên", "bạn", "cô", "thầy"}
+NAME_CUES = {"của", "bạn", "em", "anh", "chị", "sinh", "viên", "sv", "tên", "cô", "thầy"}
+# Họ phổ biến: chuỗi viết hoa bắt đầu bằng họ thì luôn coi là họ tên, kể cả đứng sau "môn"/"ngành"
+SURNAMES = set("Nguyễn Trần Lê Phạm Hoàng Huỳnh Phan Vũ Võ Đặng Bùi Đỗ Hồ Ngô Dương Lý Đinh Đào Đoàn Trịnh Trương Lâm Mai Cao Hà Lương".split())
+SUBJECT_CUES = ("học phần", "môn", "môn học", "ngành")   # sau đó là tên học phần / ngành, không phải người
 # Từ viết hoa thường gặp trong tên cơ quan/văn bản: không coi là họ tên
 INSTITUTION = {w.lower() for w in (
     "Trường Đại Học Thăng Long Phòng Điều Khoản Quy Chế Quyết Định Thông Báo Bộ Giáo Dục Đào Tạo Việt Nam Hà Nội Khoa Khóa Khoá Chương Trình "
     "Sinh Viên Hiệu Trưởng Tiếp Tài Chính Kế Toán Công Nghệ Tin Kinh Tế Quản Lý Sau Hội Đồng Ban Giám Hiệu Thư Viện Ký Túc Xá").split()}
 
 
-def _name_tokens(text: str) -> list[list[str]]:
-    """Các chuỗi >= 2 từ viết hoa kiểu Title Case liên tiếp (không phải từ khóa cơ quan) trong câu hỏi."""
-    runs, cur = [], []
-    for tok in re.findall(r"[^\W\d_]+|\S", unicodedata.normalize("NFC", text)):
+def _name_runs(text: str) -> list[tuple[list[str], str]]:
+    """Các chuỗi >= 2 từ viết hoa kiểu Title Case liên tiếp (không phải từ khóa cơ quan, tên ngoại ngữ, tên học phần/ngành),
+    kèm từ đứng ngay trước chuỗi (chữ thường)."""
+    toks = re.findall(r"[^\W\d_]+|\S", unicodedata.normalize("NFC", text))
+    runs: list[tuple[list[str], str]] = []
+    cur: list[str] = []
+    start = 0
+
+    def close() -> None:
+        words, at = list(cur), start
+        while words and words[0] == "Tiếng":   # "Tiếng Anh", "Tiếng Trung": tên ngoại ngữ
+            words, at = words[2:], at + 2
+        before = " ".join(toks[max(0, at - 2):at]).lower()
+        subject = any(before == c or before.endswith(" " + c) for c in SUBJECT_CUES)
+        if len(words) >= 2 and (words[0] in SURNAMES or not subject):
+            runs.append((words, toks[at - 1].lower() if at else ""))
+
+    for i, tok in enumerate(toks):
         if tok.isalpha() and tok[0].isupper() and tok[1:].islower() and tok.lower() not in INSTITUTION:
+            if not cur:
+                start = i
             cur.append(tok)
         else:
-            if len(cur) >= 2:
-                runs.append(cur)
+            close()
             cur = []
-    if len(cur) >= 2:
-        runs.append(cur)
+    close()
     return runs
 
 
+def _name_tokens(text: str) -> list[list[str]]:
+    return [words for words, _ in _name_runs(text)]
+
+
 def is_personal_query(text: str) -> tuple[bool, str]:
-    """Câu hỏi thông tin cá nhân của một người cụ thể: (họ tên hoặc mã sinh viên) + từ khóa điểm/kết quả/thôi học/cảnh báo/học phí…
-    hoặc "điểm của tôi/em/mình" (hệ thống không biết người hỏi là ai). Trả (đúng/sai, lý do)."""
+    """Câu hỏi thông tin cá nhân của một người cụ thể: (họ tên hoặc mã sinh viên) + từ khóa điểm/kết quả/thôi học/cảnh báo/học phí…;
+    câu nêu rõ "mã SV A…"; "hồ sơ" của một người có tên; hoặc "điểm của tôi/em/mình" (hệ thống không biết người hỏi là ai).
+    Mã học phần (2–4 chữ + 3–4 số) và "em khóa NN" không phải dữ liệu cá nhân. Trả (đúng/sai, lý do)."""
     t = unicodedata.normalize("NFC", text)
     if STRONG_PERSONAL_SELF.search(t):
         return True, "ngôi thứ nhất + điểm/kết quả cá nhân"
+    if NAMED_STUDENT_CODE.search(t):
+        return True, "mã sinh viên"
+    if PROFILE_KW.search(t) and any(prev in NAME_CUES for _, prev in _name_runs(t)):
+        return True, "họ tên + hồ sơ"
     if not PERSONAL_KW.search(t):
         return False, ""
-    if ID_RE.search(t):
+    if ID_RE.search(t) or STUDENT_CODE.search(t):
         return True, "mã sinh viên + từ khóa cá nhân"
     if _name_tokens(t):
         return True, "họ tên + từ khóa cá nhân"

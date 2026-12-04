@@ -741,3 +741,45 @@ def test_gate_dense_or_bm25_below_threshold_refuses():
     assert r.behavior == "refuse" and r.reason == "low_score"
     assert pipe(refusal=rf, retr_kw={"dense": 0.40, "bm25": 30.0}).answer("Học phí học lại?").reason == "low_score"
     assert pipe(refusal={**rf, "min_bm25": None}, retr_kw={"dense": 0.60, "bm25": 1.0}).answer("Học phí học lại?").behavior == "answer"  # null = tắt
+
+
+# q0069 (lỗi đã biết): "Tiếng Anh" từng bị coi là họ tên. Mã học phần và "em khóa NN" không phải dữ liệu cá nhân.
+Q0069 = ("Em khóa 38 ngành Logistics và Quản lý chuỗi cung ứng, nếu đăng ký học lại học phần Tiếng Anh trong logistics "
+         "năm học 2025-2026 thì học phí là bao nhiêu ạ?")
+
+
+@pytest.mark.parametrize("q", [
+    Q0069,
+    "Em khóa 38 học lại học phần LSM1415 thì học phí bao nhiêu?",
+    "Học phí học phần LSM1415 Tiếng Anh trong Logistics cho em khóa 38?",
+    "Em Khóa 38, mã học phần CS101 học phí thế nào?",
+    "Kết quả học tập em khóa 38 được xếp loại thế nào?",
+    "Học phí ngành Ngôn Ngữ Anh khóa 38 là bao nhiêu?",
+    "Điểm học phần Giải Tích tính thế nào?",
+    "Lịch thi môn Kỹ Thuật Lập Trình khi nào?",
+    "Học bổng cho sinh viên Tiếng Trung xét ra sao?",
+    "Nộp hồ sơ du học Nhật Bản ở đâu?",
+    "Hồ sơ chuyển ngành nộp ở Phòng Tiếp Sinh Viên đúng không?",
+])
+def test_course_codes_subject_names_and_cohort_are_not_personal(q):
+    assert G.is_personal_query(q) == (False, "")
+
+
+@pytest.mark.parametrize("q", [
+    "Điểm của Nguyễn Văn An lớp mình bao nhiêu?",
+    "Mã SV A12345 của em bị cảnh báo học tập không?",
+    "Mã SV A12345 của em, cho em xin thông tin với",
+    "mssv của em là a12345, xem giúp em",
+    "A12345 học phí còn nợ bao nhiêu?",
+    "Mã sinh viên: A12345 điểm bao nhiêu",
+    "Cho em xem hồ sơ của Nguyễn Văn An",
+    "Hồ sơ bạn Trần Thị Bình đã nộp chưa?",
+    "bạn Minh Anh điểm bao nhiêu",
+    "Điểm môn Nguyễn Văn An được mấy?",
+    "Học phí học phần Tiếng Anh của Nguyễn Văn An là bao nhiêu?",
+    "Điểm của em khóa 38 là bao nhiêu?",
+    "Cho em xem điểm của em",
+])
+def test_student_code_and_named_person_are_still_blocked(q):
+    assert G.is_personal_query(q)[0] is True
+

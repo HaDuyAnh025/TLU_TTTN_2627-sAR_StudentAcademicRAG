@@ -65,3 +65,9 @@ Hiệu ghép cặp v2 − v1: +0.033 [−0.008; +0.083]. v2 đúng thêm 6 câu 
 - v1: `{"rewrite": {"enabled": false}, "normalize": {"mode": "b0"}, "gate": {"mode": "g0"}, "answer_cache": {"enabled": false}}`
 - v2 khi đánh giá: `{"rewrite": {"enabled": true, "max_history": 3, "max_tokens": 120}, "normalize": {"mode": "b1", "max_tokens": 120}, "gate": {"mode": "g0"}, "answer_cache": {"enabled": false}}`
 - Ứng dụng (`configs/v2.yaml`): như v2, thêm cache câu trả lời bật (TTL 7 ngày; không ảnh hưởng chất lượng).
+
+## 5. Lỗi đã biết: `q0069` bị chặn nhầm là câu thông tin cá nhân
+
+- **Ảnh hưởng số liệu đã công bố:** câu `q0069` (test cũ, nhãn `answer`) bị từ chối với `reason = personal_info` ở cả v1 (run `20261130-085328_e2e_TEST`) và v2 post-hoc (run `20261203-174623_v2_TEST_posthoc`), được tính là sai. dev, dev2, test2 không có câu nào bị chặn nhầm (các câu bị gắn cờ `q0128, q0129, q0131, q0132, t2_040` đều có nhãn từ chối).
+- **Nguyên nhân:** tên học phần "Tiếng Anh" (hai từ viết hoa) bị coi là họ tên, cộng với từ khóa "học phí".
+- **Xử lý:** đã thu hẹp mẫu trong `rag/generation/guardrails.py` sau khi đánh giá (2026-12-04), áp dụng cho ứng dụng. **Không chạy lại** đánh giá đã chốt; mọi số liệu ở trên và ở báo cáo v1 giữ nguyên. Chạy lại bằng mã mới có thể cho kết quả khác ở `q0069`.
